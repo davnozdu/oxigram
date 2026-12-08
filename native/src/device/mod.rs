@@ -188,18 +188,11 @@ pub fn attach(ui: &AppWindow) {
 
     screen::init(w * 2, h * 2, mode.origin());
     input::start(ui.as_weak());
-    // Any field that takes focus asks the shell for its keyboard; the answer is
-    // typed back into that same field (see `keyboard`).
-    ui.global::<crate::DeviceKeyboard>().on_want(|| {
-        let _ = std::thread::Builder::new()
-            .name("keyboard".into())
-            .stack_size(64 * 1024)
-            .spawn(|| {
-                if let Some(text) = keyboard::request("TEXT") {
-                    input::inject_text(&text);
-                }
-            });
-    });
+    // The keyboard is a request, not a focus effect: it draws into the OSD layer
+    // and grabs event0, so a field that merely takes focus must not summon it.
+    // It comes up on a double tap of the right temple button (`input`, "kb"),
+    // which the helper watches for, and it is gone as soon as it is confirmed.
+    ui.global::<crate::DeviceKeyboard>().on_want(|| {});
     // One pane at a time: the chat list gives way to the open chat.
     ui.set_narrow(mode != Mode::Full);
     eprintln!(

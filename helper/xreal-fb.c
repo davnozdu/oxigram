@@ -33,6 +33,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/input.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -41,6 +42,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -235,6 +237,25 @@ static void *dump_loop(void *arg) {
 
 /* ---- the keyboard ---- */
 
+/* The OSD layer is triple buffered and the panel shows the buffers we are not
+ * drawing into. Filling only the current one leaves the other two holding the
+ * client's picture, and the screen then blinks between the keyboard and that
+ * picture. Presenting a filled frame three times puts the same background in
+ * every buffer before the keyboard starts drawing. */
+static void blank_all(struct osd *d) {
+    const uint16_t background = 0x0861; /* the keyboard's own dark grey */
+    for (int i = 0; i < d->num_buffers; i++) {
+        uint16_t *pixels = osd_pixels(d);
+        size_t count = (size_t)OSD_WIDTH * OSD_HEIGHT;
+        for (size_t p = 0; p < count; p++) pixels[p] = background;
+        if (osd_present(d) != 0) break;
+    }
+}
+
+/* Declared here because the keyboard starts the logger; defined below. */
+static volatile int logging_keys;
+static void *keylog_loop(void *arg);
+
 /* Draws the shared keyboard over our picture and hands the text back through the
  * answer file. The keyboard owns event0 while it runs (temple buttons, AirMouse)
  * and draws into the same buffer, so nothing else may touch the screen meanwhile:
@@ -243,8 +264,17 @@ static void run_keyboard(struct osd *d, struct sink *sink, const char *title, co
     char text[96] = {0};
     if (initial && *initial) snprintf(text, sizeof(text), "%s", initial);
 
+    blank_all(d);
     int kfd = keys_open();
-    if (kfd >= 0) keys_grab(kfd);
+    int grabbed = kfd >= 0 ? keys_grab(kfd) : -1;
+    printf("keyboard: kfd=%d grabbed=%d\n", kfd, grabbed);
+
+    const char *keylog = getenv("XREAL_FB_KEYLOG");
+    pthread_t keylogger = 0;
+    if (keylog && *keylog) {
+        logging_keys = 1;
+        pthread_create(&keylogger, NULL, keylog_loop, NULL);
+    }
 
     /* A dump of the keyboard while it is open, for tests only. */
     const char *dump_path = getenv("XREAL_FB_DUMP");
@@ -254,6 +284,10 @@ static void run_keyboard(struct osd *d, struct sink *sink, const char *title, co
 
     int ok = kbd_run_ex(d, kfd, title && *title ? title : "TEXT", "OK", text, sizeof(text));
 
+    if (keylogger) {
+        logging_keys = 0;
+        pthread_join(keylogger, NULL);
+    }
     if (dumper) {
         dumper_state.stop = 1;
         pthread_join(dumper, NULL);
@@ -272,7 +306,67 @@ static void run_keyboard(struct osd *d, struct sink *sink, const char *title, co
     sink->shown = 0;
 }
 
+/* ---- key logging (tests) ----
+ *
+ * evdev copies every event to each reader, so a second descriptor without a grab
+ * shows exactly what the keyboard receives. XREAL_FB_KEYLOG=1 turns it on.
+ */
+static void *keylog_loop(void *arg) {
+    (void)arg;
+    int fd = keys_open();
+    if (fd < 0) return NULL;
+    struct input_event event;
+    while (logging_keys) {
+        ssize_t got = read(fd, &event, sizeof(event));
+        if (got != (ssize_t)sizeof(event)) {
+            struct timespec nap = {.tv_sec = 0, .tv_nsec = 100 * 1000 * 1000};
+            nanosleep(&nap, NULL);
+            continue;
+        }
+        printf("keylog: code=%d value=%d\n", event.code, event.value);
+    }
+    close(fd);
+    return NULL;
+}
+
 static volatile sig_atomic_t running = 1;
+
+/* ---- the double tap ----
+ *
+ * The keyboard is not opened by focus any more: it costs a redraw loop and a grab
+ * on event0, so it appears on a double tap of the right temple button (431) and
+ * is gone the moment it is confirmed or cancelled. Detection happens here because
+ * this process is the one that can read event0; the client only hears "kb".
+ */
+static void send_input(const char *command) {
+    const char *path = getenv("XREAL_TG_IN");
+    if (!path || !*path) path = "/tmp/xreal-tg.keys";
+    int fd = open(path, O_WRONLY | O_NONBLOCK);
+    if (fd < 0) return;
+    ssize_t ignored = write(fd, command, strlen(command));
+    (void)ignored;
+    close(fd);
+}
+
+static long now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void watch_temple(int fd, long *last_tap) {
+    struct input_event event;
+    while (fd >= 0 && read(fd, &event, sizeof(event)) == (ssize_t)sizeof(event)) {
+        if (event.type != EV_KEY || event.code != KEY_CODE_ALT || event.value != 1) continue;
+        long tap = now_ms();
+        if (*last_tap != 0 && tap - *last_tap <= 500) {
+            *last_tap = 0;
+            send_input("kb\n");
+        } else {
+            *last_tap = tap;
+        }
+    }
+}
 
 static void on_signal(int signal_number) {
     (void)signal_number;
@@ -311,11 +405,17 @@ int main(void) {
 
     int ctl = ctl_open();
     if (ctl < 0) fprintf(stderr, "xreal-fb: no control channel, keyboard disabled\n");
+
+    /* Read-only and without a grab: the launcher keeps working, and a double tap
+     * on the right temple button asks the client for the keyboard. */
+    int temple = keys_open();
+    long last_tap = 0;
     char ctl_buf[256];
     size_t ctl_used = 0;
 
     struct timespec tick = {.tv_sec = 0, .tv_nsec = 8 * 1000 * 1000};
     while (running) {
+        watch_temple(temple, &last_tap);
         if (ctl >= 0) {
             ssize_t got = read(ctl, ctl_buf + ctl_used, sizeof(ctl_buf) - 1 - ctl_used);
             if (got > 0) {
@@ -356,5 +456,6 @@ int main(void) {
     if (sink.map) munmap(sink.map, sink.size);
     if (sink.fd >= 0) close(sink.fd);
     if (ctl >= 0) close(ctl);
+    if (temple >= 0) close(temple);
     return 0;
 }

@@ -46,11 +46,34 @@ pub fn start(_app: slint::Weak<crate::AppWindow>) {
         .name("keys".into())
         .stack_size(128 * 1024)
         .spawn(move || {
-            // Opening a FIFO for reading blocks until the writer appears; that
-            // is exactly right — the thread then sleeps in read().
-            let Ok(file) = std::fs::File::open(&path) else {
+            // O_RDWR, not read-only: a read-only FIFO reports end of file every
+            // time the last writer leaves, and this reader would exit for good
+            // after the first command. Holding both ends keeps it alive.
+            #[cfg(target_os = "linux")]
+            let opened = {
+                use std::os::unix::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&path)
+            };
+            #[cfg(not(target_os = "linux"))]
+            let opened = std::fs::OpenOptions::new().read(true).write(true).open(&path);
+            let Ok(file) = opened else {
                 eprintln!("xreal: cannot open input {path}");
                 return;
+            };
+            // Reading a non-blocking descriptor must not spin when it is empty.
+            #[cfg(target_os = "linux")]
+            let file = {
+                use std::os::unix::io::AsRawFd;
+                let fd = file.as_raw_fd();
+                unsafe {
+                    let flags = libc::fcntl(fd, libc::F_GETFL);
+                    libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+                }
+                file
             };
             for line in BufReader::new(file).lines() {
                 let Ok(line) = line else { break };

@@ -15,6 +15,10 @@ KEY=${XREAL_KEY:-$HOME/.ssh/xreal_onepro_rsa}
 HOST=${XREAL_HOST:-root@169.254.1.1}
 DEST=/usrdata/opt/packages/telegram
 CLIENT=target/aarch64-unknown-linux-musl/release/oxigram-native
+# A download from CI lands in dist/ too; prefer the build tree, fall back to it.
+if [ ! -f "$CLIENT" ] && [ -f dist/oxigram-native ]; then
+    CLIENT=dist/oxigram-native
+fi
 FB=dist/xreal-fb
 
 ssh_glasses() {
