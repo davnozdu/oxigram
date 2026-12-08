@@ -115,6 +115,17 @@ pub fn text_boost() -> f32 {
         .unwrap_or(1.25)
 }
 
+/// `XREAL_TG_ZOOM` enlarges everything on the full panel: the layout is divided
+/// by it while the scale factor grows to match, so the same widgets end up with
+/// more pixels and the text reads from further away. 1.0 keeps the phone layout.
+pub fn zoom() -> f32 {
+    std::env::var("XREAL_TG_ZOOM")
+        .ok()
+        .and_then(|value| value.trim().parse::<f32>().ok())
+        .filter(|value| (1.0..=2.0).contains(value))
+        .unwrap_or(1.0)
+}
+
 fn selected(name: Option<&str>) -> Mode {
     name.and_then(Mode::from_name).unwrap_or(Mode::Column)
 }
@@ -175,7 +186,22 @@ pub fn install() {
 /// reader. Called from `main` after `AppWindow::new`.
 pub fn attach(ui: &AppWindow) {
     let mode = mode();
-    let (w, h) = mode.logical();
+    // Full covers the panel, so its logical size follows from the scale; the
+    // other modes keep their fixed 2x layout and ignore the zoom.
+    let (scale, w, h) = match mode {
+        Mode::Full => {
+            let scale = SCALE * zoom();
+            (
+                scale,
+                (PANEL_W as f32 / scale) as u32,
+                (PANEL_H as f32 / scale) as u32,
+            )
+        }
+        _ => {
+            let (w, h) = mode.logical();
+            (SCALE, w, h)
+        }
+    };
     let window = WINDOW.with(|w| w.borrow().clone());
     let Some(window) = window else { return };
 
@@ -183,10 +209,15 @@ pub fn attach(ui: &AppWindow) {
     // size, because the size is converted to physical pixels with it.
     window
         .window()
-        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: SCALE });
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
     window.set_size(WindowSize::Logical(LogicalSize::new(w as f32, h as f32)));
 
-    screen::init(w * 2, h * 2, mode.origin());
+    screen::init(
+        (w as f32 * scale) as u32,
+        (h as f32 * scale) as u32,
+        mode.origin(),
+        scale,
+    );
     input::start(ui.as_weak());
     // The keyboard is a request, not a focus effect: it draws into the OSD layer
     // and grabs event0, so a field that merely takes focus must not summon it.
@@ -196,12 +227,13 @@ pub fn attach(ui: &AppWindow) {
     // One pane at a time: the chat list gives way to the open chat.
     ui.set_narrow(mode != Mode::Full);
     eprintln!(
-        "xreal: mode {} — {}x{} physical at {},{}",
+        "xreal: mode {} — {}x{} physical at {},{}, scale {}",
         mode.name(),
-        w * 2,
-        h * 2,
+        (w as f32 * scale) as u32,
+        (h as f32 * scale) as u32,
         mode.origin().0,
-        mode.origin().1
+        mode.origin().1,
+        scale
     );
 }
 

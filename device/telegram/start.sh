@@ -15,7 +15,10 @@ set -u
 DIR=/usrdata/opt/packages/telegram
 export OXIGRAM_HOME=${OXIGRAM_HOME:-$DIR/home}
 export XREAL_TG_MODE=${XREAL_TG_MODE:-full}
-export XREAL_TG_TEXT=${XREAL_TG_TEXT:-1.35}
+export XREAL_TG_TEXT=${XREAL_TG_TEXT:-1.25}
+# Everything on the full panel is drawn 1.2x bigger: the layout is divided by it,
+# so the text reads from further away instead of shrinking into the corners.
+export XREAL_TG_ZOOM=${XREAL_TG_ZOOM:-1.2}
 export XREAL_TG_FB=${XREAL_TG_FB:-/tmp/xreal-tg.fb}
 export XREAL_TG_IN=${XREAL_TG_IN:-/tmp/xreal-tg.keys}
 export XREAL_FB_CTL=${XREAL_FB_CTL:-/tmp/xreal-fb.ctl}

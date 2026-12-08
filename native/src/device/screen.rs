@@ -41,6 +41,7 @@ struct Sink {
     h: u32,
     x: u32,
     y: u32,
+    scale: f32,
 }
 
 thread_local! {
@@ -54,7 +55,7 @@ pub fn path() -> String {
 
 /// Creates (or recreates) the frame file for a picture of `w` x `h` physical
 /// pixels placed at `origin`.
-pub fn init(w: u32, h: u32, origin: (u32, u32)) {
+pub fn init(w: u32, h: u32, origin: (u32, u32), scale: f32) {
     let path = path();
     let file = match OpenOptions::new()
         .create(true)
@@ -73,7 +74,7 @@ pub fn init(w: u32, h: u32, origin: (u32, u32)) {
         eprintln!("xreal: cannot size {path}: {error}");
         return;
     }
-    let sink = Sink { file, seq: 0, w, h, x: origin.0, y: origin.1 };
+    let sink = Sink { file, seq: 0, w, h, x: origin.0, y: origin.1, scale };
     // An even sequence with the right geometry is what the helper needs to know
     // that a picture exists at all.
     let _ = write_header(&sink, 0);
@@ -92,6 +93,9 @@ fn header(sink: &Sink, seq: u32) -> [u8; HEADER as usize] {
         sink.y,
         PANEL_W,
         PANEL_H,
+        // reserved[0]: the helper converts its ring position from physical pixels
+        // to the logical ones the pointer events are in.
+        (sink.scale * 1000.0) as u32,
     ];
     for (index, value) in fields.iter().enumerate() {
         header[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
@@ -107,13 +111,13 @@ fn write_header(sink: &Sink, seq: u32) -> io::Result<()> {
 pub fn publish(buffer: &[Rgb565Pixel], w: u32, h: u32) {
     let current = SINK.with(|s| {
         let guard = s.borrow();
-        guard.as_ref().map(|sink| (sink.w, sink.h, sink.x, sink.y))
+        guard.as_ref().map(|sink| (sink.w, sink.h, sink.x, sink.y, sink.scale))
     });
-    let Some((cur_w, cur_h, x, y)) = current else { return };
+    let Some((cur_w, cur_h, x, y, scale)) = current else { return };
     if cur_w != w || cur_h != h {
         // The window was resized behind our back: re-create the file rather than
         // write rows the helper would place wrongly.
-        init(w, h, (x, y));
+        init(w, h, (x, y), scale);
         return;
     }
     SINK.with(|s| {

@@ -42,6 +42,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <linux/input.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -117,6 +118,51 @@ static uint16_t *osd_pixels(struct osd *d) {
     return (uint16_t *)pixels;
 }
 
+/* ---- the pointer ----
+ *
+ * There is no display server and no touch panel, so the UI cannot be driven by
+ * focus alone: the two temple buttons move a ring over the picture and a long
+ * press clicks where it stands. The client gets the same "move"/"click" lines a
+ * mouse would produce, in logical pixels, so it does not know the difference.
+ */
+static int cursor_x = -1, cursor_y = -1;
+static float cursor_scale = 2.0f;
+
+static void cursor_reset(uint32_t w, uint32_t h) {
+    if (cursor_x < 0 || (uint32_t)cursor_x >= w || (uint32_t)cursor_y >= h) {
+        cursor_x = (int)(w / 4);
+        cursor_y = (int)(h / 2);
+    }
+}
+
+static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+/* A ring with a dark core: white alone disappears on the light chat bubbles,
+ * black alone disappears on the dark theme. */
+static void cursor_draw(uint16_t *dst, int ox, int oy) {
+    if (cursor_x < 0) return;
+    int cx = ox + cursor_x, cy = oy + cursor_y;
+    for (int dy = -9; dy <= 9; dy++) {
+        for (int dx = -9; dx <= 9; dx++) {
+            int r2 = dx * dx + dy * dy;
+            if (r2 > 81) continue;
+            int x = cx + dx, y = cy + dy;
+            if (x < 0 || y < 0 || x >= OSD_WIDTH || y >= OSD_HEIGHT) continue;
+            uint16_t colour;
+            if (r2 >= 49) {
+                colour = rgb565(255, 255, 255);
+            } else if (r2 >= 25) {
+                colour = rgb565(0, 0, 0);
+            } else {
+                colour = rgb565(255, 210, 0);
+            }
+            dst[(size_t)y * OSD_WIDTH + (size_t)x] = colour;
+        }
+    }
+}
+
 /* Blits the newest complete frame. Returns 1 when something was drawn. */
 static int sink_draw(struct sink *s, struct osd *d) {
     if (s->fd < 0 && sink_open(s) != 0) return 0;
@@ -146,6 +192,11 @@ static int sink_draw(struct sink *s, struct osd *d) {
         memcpy(drow, src + (size_t)row * h.stride, (size_t)h.w * 2);
     }
     s->last = h.seq;
+    /* reserved[0] carries the layout scale * 1000: the picture is in physical
+     * pixels, the client reads the pointer in logical ones. */
+    if (h.reserved[0] >= 1000 && h.reserved[0] <= 4000) cursor_scale = (float)h.reserved[0] / 1000.0f;
+    cursor_reset(h.w, h.h);
+    cursor_draw(dst, (int)h.x, (int)h.y);
     return 1;
 }
 
@@ -354,6 +405,38 @@ static long now_ms(void) {
     return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+/* ---- the two temple buttons ----
+ *
+ * Only 103 (up) and 108 (down) ever reach this process: 373 and 431 are in the
+ * device's key bitmap but the firmware never delivers them here, so the whole
+ * navigation is built on two buttons and timing.
+ *
+ *   tap            move the ring one step (260 ms is held back so that the
+ *                  second tap of a double tap does not move it twice)
+ *   hold >= 700 ms click where the ring stands
+ *   double tap     the keyboard
+ */
+static int pressed_code;
+static long press_at;
+static int pending_dir;
+static long pending_at;
+static long last_press;
+
+static void send_pointer(const char *what) {
+    char line[64];
+    snprintf(line, sizeof(line), "%s %d %d\n", what, (int)(cursor_x / cursor_scale),
+             (int)(cursor_y / cursor_scale));
+    send_input(line);
+}
+
+static void pointer_step(int direction) {
+    int step = (int)(60.0f * cursor_scale);
+    cursor_y += direction * step;
+    if (cursor_y < 20) cursor_y = 20;
+    if (cursor_y > OSD_HEIGHT - 20) cursor_y = OSD_HEIGHT - 20;
+    send_pointer("move");
+}
+
 static void watch_temple(int fd, long *last_tap) {
     struct input_event event;
     const char *keylog = getenv("XREAL_FB_KEYLOG");
@@ -362,18 +445,43 @@ static void watch_temple(int fd, long *last_tap) {
             printf("temple: code=%d value=%d\n", event.code, event.value);
             fflush(stdout);
         }
-        if (event.type != EV_KEY || event.value != 1) continue;
-        long tap = now_ms();
-        /* Any temple button twice in half a second. The right temple on this unit
-         * reports as the volume rocker (103/108), not as 431, and only those two
-         * codes ever reach this process — binding one code would have been blind. */
-        if (*last_tap != 0 && tap - *last_tap <= 500) {
-            *last_tap = 0;
-            send_input("kb\n");
-        } else {
-            *last_tap = tap;
+        if (event.type != EV_KEY) continue;
+        long now = now_ms();
+        if (event.value == 1) {
+            if (last_press != 0 && now - last_press <= 500) {
+                /* the second half of a double tap: the keyboard, and the step that
+                 * the first tap armed is cancelled */
+                last_press = 0;
+                *last_tap = 0;
+                pending_at = 0;
+                pending_dir = 0;
+                pressed_code = 0;
+                send_input("kb\n");
+            } else {
+                last_press = now;
+                *last_tap = now;
+                pressed_code = event.code;
+                press_at = now;
+            }
+        } else if (event.value == 0 && pressed_code == event.code) {
+            long held = now - press_at;
+            if (held >= 700) {
+                send_pointer("click");
+            } else {
+                pending_dir = (event.code == 103) ? -1 : (event.code == 108) ? 1 : 0;
+                pending_at = pending_dir ? now + 260 : 0;
+            }
+            pressed_code = 0;
         }
-        (void)event.code;
+    }
+}
+
+/* Runs between reads: the delayed step, once it is clear no second tap came. */
+static void watch_temple_tick(void) {
+    if (pending_at != 0 && now_ms() >= pending_at) {
+        if (pending_dir) pointer_step(pending_dir);
+        pending_at = 0;
+        pending_dir = 0;
     }
 }
 
@@ -426,6 +534,7 @@ int main(void) {
     struct timespec tick = {.tv_sec = 0, .tv_nsec = 8 * 1000 * 1000};
     while (running) {
         watch_temple(temple, &last_tap);
+        watch_temple_tick();
         if (ctl >= 0) {
             ssize_t got = read(ctl, ctl_buf + ctl_used, sizeof(ctl_buf) - 1 - ctl_used);
             if (got > 0) {
