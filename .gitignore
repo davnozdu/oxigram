@@ -15,3 +15,4 @@
 
 # Worktree build output
 /target-wt
+dist/

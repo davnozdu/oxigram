@@ -64,3 +64,35 @@ jobs:
           name: oxigram-native-aarch64-musl
           path: target/aarch64-unknown-linux-musl/release/oxigram-native
           if-no-files-found: error
+
+  helper:
+    name: xreal-fb (aarch64 glibc 2.17)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: zig
+        run: |
+          set -euo pipefail
+          v=0.17.1
+          for name in "zig-x86_64-linux-$v.tar.xz" "zig-linux-x86_64-$v.tar.xz"; do
+            if curl -fsSL "https://ziglang.org/download/$v/$name" -o /tmp/zig.tar.xz; then
+              break
+            fi
+          done
+          sudo tar -xJf /tmp/zig.tar.xz -C /opt
+          sudo ln -sf /opt/zig*/zig /usr/local/bin/zig
+          zig version
+
+      - name: build
+        run: |
+          python3 helper/build.py
+          file dist/xreal-fb
+          readelf -V dist/xreal-fb | grep -c 'GLIBC_2\.1[89]\|GLIBC_2\.2' || true
+          sha256sum dist/xreal-fb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xreal-fb-aarch64
+          path: dist/xreal-fb
+          if-no-files-found: error
