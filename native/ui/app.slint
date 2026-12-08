@@ -428,6 +428,11 @@ component Field inherits Rectangle {
         input-type: root.password ? InputType.password : InputType.text;
         single-line: true;
         selection-background-color: #4a7bb7;
+        changed has-focus => {
+            if (self.has-focus) {
+                DeviceKeyboard.want();
+            }
+        }
         accepted => {
             root.accepted(self.text);
         }
@@ -435,6 +440,13 @@ component Field inherits Rectangle {
             root.edited(self.text);
         }
     }
+}
+
+// XREAL: the glasses have no keyboard. A field that takes focus asks the shell
+// for its on-screen keyboard — the launcher draws it, takes the temple buttons
+// and answers through a file — and the client types that answer back here.
+export global DeviceKeyboard {
+    callback want();
 }
 
 component Button inherits Rectangle {
@@ -4127,6 +4139,11 @@ export component AppWindow inherits Window {
                                 single-line: true;
                                 color: Theme.text;
                                 selection-background-color: #4a7bb7;
+                                changed has-focus => {
+                                    if (self.has-focus) {
+                                        DeviceKeyboard.want();
+                                    }
+                                }
                                 edited => {
                                     root.filter-dialogs(self.text);
                                     root.global-search(self.text);
@@ -4743,6 +4760,11 @@ export component AppWindow inherits Window {
                                 single-line: true;
                                 color: Theme.text;
                                 selection-background-color: #4a7bb7;
+                                changed has-focus => {
+                                    if (self.has-focus) {
+                                        DeviceKeyboard.want();
+                                    }
+                                }
                                 edited => {
                                     root.search-list-open = true;
                                     root.chat-search(self.text, false);
@@ -5372,6 +5394,11 @@ export component AppWindow inherits Window {
                                     wrap: word-wrap;
                                     color: Theme.text;
                                     selection-background-color: #4a7bb7;
+                                    changed has-focus => {
+                                        if (self.has-focus) {
+                                            DeviceKeyboard.want();
+                                        }
+                                    }
                                     changed text => {
                                         root.composer-changed(self.text);
                                     }

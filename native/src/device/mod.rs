@@ -18,6 +18,7 @@
 //! the 2x picture covers.
 
 mod input;
+mod keyboard;
 mod screen;
 
 use std::cell::RefCell;
@@ -187,6 +188,18 @@ pub fn attach(ui: &AppWindow) {
 
     screen::init(w * 2, h * 2, mode.origin());
     input::start(ui.as_weak());
+    // Any field that takes focus asks the shell for its keyboard; the answer is
+    // typed back into that same field (see `keyboard`).
+    ui.global::<crate::DeviceKeyboard>().on_want(|| {
+        let _ = std::thread::Builder::new()
+            .name("keyboard".into())
+            .stack_size(64 * 1024)
+            .spawn(|| {
+                if let Some(text) = keyboard::request("TEXT", "") {
+                    input::inject_text(&text);
+                }
+            });
+    });
     // One pane at a time: the chat list gives way to the open chat.
     ui.set_narrow(mode != Mode::Full);
     eprintln!(

@@ -109,6 +109,19 @@ fn dispatch(line: &str) {
             send(WindowEvent::KeyPressed { text: text.clone() });
             send(WindowEvent::KeyReleased { text });
         }
+        // Asks the shell for its keyboard without a focus change: used by the
+        // temple-button path and by tests.
+        "kb" => {
+            let initial = rest.to_owned();
+            let _ = std::thread::Builder::new()
+                .name("keyboard".into())
+                .stack_size(64 * 1024)
+                .spawn(move || {
+                    if let Some(text) = super::keyboard::request("TEXT", &initial) {
+                        inject_text(&text);
+                    }
+                });
+        }
         "scroll" => {
             let mut parts = rest.split_whitespace();
             let dx: f32 = parts.next().unwrap_or("0").parse().unwrap_or(0.0);
@@ -138,6 +151,17 @@ fn dispatch(line: &str) {
             }
         }
         _ => {}
+    }
+}
+
+/// Types text into whatever field has focus: the shell's keyboard produces a
+/// finished string, and Slint turns key events into input exactly as a physical
+/// keyboard would.
+pub(super) fn inject_text(text: &str) {
+    for character in text.chars() {
+        let text = slint::SharedString::from(character.to_string());
+        send(WindowEvent::KeyPressed { text: text.clone() });
+        send(WindowEvent::KeyReleased { text });
     }
 }
 

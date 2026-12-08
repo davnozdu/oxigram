@@ -333,6 +333,29 @@ static void on_signal(int signal_number) {
     running = 0;
 }
 
+/* ---- control channel ----
+ *
+ * The client has to give the display layer up while the shell's on-screen
+ * keyboard is on screen: the keyboard is drawn by the launcher, which owns the
+ * same layers. "pause" releases them, "resume" takes them back and repaints the
+ * last frame, "quit" ends this process.
+ */
+
+static const char *ctl_path(void) {
+    const char *path = getenv("XREAL_FB_CTL");
+    return path && *path ? path : "/tmp/xreal-fb.ctl";
+}
+
+static int ctl_open(void) {
+    const char *path = ctl_path();
+    /* O_RDWR: a FIFO opened read-only reports EOF as soon as the writer leaves. */
+    int fd = open(path, O_RDWR | O_NONBLOCK);
+    if (fd < 0 && errno == ENOENT) {
+        if (mkfifo(path, 0o600) == 0) fd = open(path, O_RDWR | O_NONBLOCK);
+    }
+    return fd;
+}
+
 int main(void) {
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -345,22 +368,69 @@ int main(void) {
     sink.fd = -1;
     sink_open(&sink);
 
+    int ctl = ctl_open();
+    if (ctl < 0) fprintf(stderr, "xreal-fb: no control channel, running full time\n");
+    int paused = 0;
+    char ctl_buf[256];
+    size_t ctl_used = 0;
+
     struct timespec pause = {.tv_sec = 0, .tv_nsec = 8 * 1000 * 1000};
     while (running) {
-        if (sink_draw(&sink, &display)) {
+        if (ctl >= 0) {
+            ssize_t got = read(ctl, ctl_buf + ctl_used, sizeof(ctl_buf) - 1 - ctl_used);
+            if (got > 0) {
+                ctl_used += (size_t)got;
+                ctl_buf[ctl_used] = '\0';
+                char *line = ctl_buf;
+                for (char *nl; (nl = strchr(line, '\n')) != NULL; line = nl + 1) {
+                    *nl = '\0';
+                    if (strcmp(line, "pause") == 0) {
+                        if (!paused) {
+                            display_close(&display);
+                            paused = 1;
+                            printf("xreal-fb: paused, layers released\n");
+                            fflush(stdout);
+                        }
+                    } else if (strcmp(line, "resume") == 0) {
+                        if (paused) {
+                            if (display_open(&display) == 0) {
+                                paused = 0;
+                                /* Force the last frame to be drawn again. */
+                                sink.last = 0;
+                                sink.shown = 0;
+                                printf("xreal-fb: resumed\n");
+                                fflush(stdout);
+                            } else {
+                                fprintf(stderr, "xreal-fb: resume failed, retrying\n");
+                            }
+                        }
+                    } else if (strcmp(line, "quit") == 0) {
+                        running = 0;
+                    }
+                }
+                size_t left = (size_t)(ctl_buf + ctl_used - line);
+                memmove(ctl_buf, line, left);
+                ctl_used = left;
+            } else if (got < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                close(ctl);
+                ctl = -1;
+            }
+        }
+        if (!paused && sink_draw(&sink, &display)) {
             if (display_present(&display) != 0) {
                 fprintf(stderr, "xreal-fb: submit failed\n");
                 break;
             }
-        } else if (sink.fd < 0) {
+        } else if (!paused && sink.fd < 0) {
             /* The client is not up yet (or restarted): wait for its file. */
             nanosleep(&pause, NULL);
         }
         nanosleep(&pause, NULL);
     }
 
-    display_close(&display);
+    if (!paused) display_close(&display);
     if (sink.map) munmap(sink.map, sink.size);
     if (sink.fd >= 0) close(sink.fd);
+    if (ctl >= 0) close(ctl);
     return 0;
 }
