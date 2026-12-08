@@ -1,0 +1,250 @@
+//! The XREAL One Pro backend.
+//!
+//! There is no display server and no GPU on the glasses: the panel belongs to
+//! `media_service` and the only way to draw on it is the OSD video layer of the
+//! vendor stack. So this module replaces winit with a hand-written platform:
+//!
+//! * Slint still runs its software renderer, into an RGB565 buffer of our own;
+//! * every repaint is published to `helper/xreal-fb` through a small file in
+//!   `/tmp` (see `screen`), and that helper blits it into the OSD layer;
+//! * the device's keys and the later gestures arrive through a FIFO and are
+//!   turned into Slint events (see `input`).
+//!
+//! Why 2x: the panel is 1080 pixels tall but fills the field of view, so a
+//! glyph rasterised at 15 px is unreadable and its thin strokes fringe into
+//! colour ("радуга"). Scaling the finished picture up would only blur it, so
+//! the whole layout is laid out at 2x: Slint's scale factor is 2 and the
+//! glyphs are rasterised at 30 px. `Mode` then decides how much of the panel
+//! the 2x picture covers.
+
+mod input;
+mod screen;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::time::{Duration, Instant};
+
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel};
+use slint::platform::{Platform, PlatformError, WindowAdapter, WindowEvent};
+use slint::{ComponentHandle, LogicalSize, WindowSize};
+
+use crate::AppWindow;
+
+/// The panel, per eye.
+pub const PANEL_W: u32 = 1920;
+pub const PANEL_H: u32 = 1080;
+
+/// Everything is drawn at 2x (see the module comment).
+const SCALE: f32 = 2.0;
+
+/// Repaint rate cap; the software renderer only draws what is dirty, so this is
+/// a poll rate rather than a frame rate.
+const FRAME: Duration = Duration::from_millis(16);
+
+thread_local! {
+    static WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
+    static RECEIVER: RefCell<Option<Receiver<Job>>> = const { RefCell::new(None) };
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// How much of the panel the interface covers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// The whole panel: chat list and conversation side by side.
+    Full,
+    /// A phone-width column in the middle — the default for reading.
+    Column,
+    /// A smaller window still, out of the way of whatever else is on screen.
+    Small,
+}
+
+impl Mode {
+    /// Logical (layout) size. Physical = logical * 2.
+    fn logical(self) -> (u32, u32) {
+        match self {
+            Mode::Full => (PANEL_W / 2, PANEL_H / 2),
+            Mode::Column => (720, 540),
+            Mode::Small => (640, 405),
+        }
+    }
+
+    /// Where the picture lands on the panel.
+    fn origin(self) -> (u32, u32) {
+        let (w, h) = self.logical();
+        let x = (PANEL_W - w * 2) / 2;
+        let y = (PANEL_H - h * 2) / 2;
+        (x, y)
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "full" | "полный" => Some(Mode::Full),
+            "small" | "маленькое" => Some(Mode::Small),
+            "column" | "колонка" => Some(Mode::Column),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Full => "full",
+            Mode::Column => "column",
+            Mode::Small => "small",
+        }
+    }
+}
+
+/// `XREAL_TG_MODE=column|full|small` chooses the layout; without it the column,
+/// which is the readable one.
+pub fn mode() -> Mode {
+    let wanted = std::env::var("XREAL_TG_MODE").ok();
+    selected(wanted.as_deref())
+}
+
+fn selected(name: Option<&str>) -> Mode {
+    name.and_then(Mode::from_name).unwrap_or(Mode::Column)
+}
+
+struct Device {
+    /// The window is created once, in `install`, and handed to Slint.
+    window: Rc<MinimalSoftwareWindow>,
+    sender: Sender<Job>,
+}
+
+impl Platform for Device {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.window.clone())
+    }
+
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+        Some(Box::new(Proxy { sender: self.sender.clone() }))
+    }
+
+    fn run_event_loop(&self) -> Result<(), PlatformError> {
+        run()
+    }
+}
+
+thread_local! {
+    static QUIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BUFFER: RefCell<Vec<Rgb565Pixel>> = const { RefCell::new(Vec::new()) };
+}
+
+struct Proxy {
+    sender: Sender<Job>,
+}
+
+impl slint::platform::EventLoopProxy for Proxy {
+    fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+        QUIT.with(|q| q.set(true));
+        let _ = self.sender.send(Box::new(|| {}));
+        Ok(())
+    }
+
+    fn invoke_from_event_loop(&self, event: Job) -> Result<(), slint::EventLoopError> {
+        let _ = self.sender.send(event);
+        Ok(())
+    }
+}
+
+/// Installs the platform. Must run before the first window is created.
+pub fn install() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    WINDOW.with(|w| *w.borrow_mut() = Some(window.clone()));
+    RECEIVER.with(|r| *r.borrow_mut() = Some(receiver));
+    slint::platform::set_platform(Box::new(Device { window, sender }))
+        .expect("device platform");
+}
+
+/// Applies the layout to the window that was just created and starts the input
+/// reader. Called from `main` after `AppWindow::new`.
+pub fn attach(ui: &AppWindow) {
+    let mode = mode();
+    let (w, h) = mode.logical();
+    let window = WINDOW.with(|w| w.borrow().clone());
+    let Some(window) = window else { return };
+
+    // The scale factor is what makes the glyphs 2x; it has to be set before the
+    // size, because the size is converted to physical pixels with it.
+    window
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: SCALE });
+    window.set_size(WindowSize::Logical(LogicalSize::new(w as f32, h as f32)));
+
+    screen::init(w * 2, h * 2, mode.origin());
+    input::start(ui.as_weak());
+    eprintln!(
+        "xreal: mode {} — {}x{} physical at {},{}",
+        mode.name(),
+        w * 2,
+        h * 2,
+        mode.origin().0,
+        mode.origin().1
+    );
+}
+
+fn run() -> Result<(), PlatformError> {
+    let receiver = RECEIVER.with(|r| r.borrow_mut().take());
+    let Some(receiver) = receiver else {
+        return Err(PlatformError::Other("no event loop receiver".into()));
+    };
+    let mut last = Instant::now();
+    loop {
+        // Jobs posted from other threads (downloads, input) run here, on the
+        // UI thread, before anything is drawn.
+        loop {
+            match receiver.try_recv() {
+                Ok(job) => job(),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+        slint::platform::update_timers_and_animations();
+        while let Ok(job) = receiver.try_recv() {
+            job();
+        }
+        if QUIT.with(|q| q.get()) {
+            return Ok(());
+        }
+
+        if let Some(window) = WINDOW.with(|w| w.borrow().clone()) {
+            let drawn = draw(&window);
+            let _ = drawn;
+        }
+
+        let elapsed = last.elapsed();
+        last = Instant::now();
+        let wait = FRAME.saturating_sub(elapsed);
+        match receiver.recv_timeout(wait) {
+            Ok(job) => job(),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+    }
+}
+
+/// Renders whatever is dirty into the persistent buffer and publishes it.
+fn draw(window: &MinimalSoftwareWindow) -> bool {
+    let size = window.size();
+    let (w, h) = (size.width, size.height);
+    if w == 0 || h == 0 {
+        return false;
+    }
+    BUFFER.with(|buffer| {
+        let mut buffer = buffer.borrow_mut();
+        let need = (w * h) as usize;
+        if buffer.len() != need {
+            buffer.resize(need, Rgb565Pixel(0));
+        }
+        let redrawn = window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, w as usize);
+        });
+        if redrawn {
+            screen::publish(&buffer, w, h);
+        }
+        redrawn
+    })
+}

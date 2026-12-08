@@ -1,0 +1,66 @@
+name: device
+
+# Cross-builds the XREAL One Pro binary on GitHub, not on a laptop: a clean
+# aarch64-musl build of Slint + grammers + bundled SQLite takes a few minutes
+# cold, and CI keeps the artifact reproducible.
+on:
+  push:
+    branches: [device]
+    paths-ignore: ['**.md']
+  pull_request:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  client:
+    name: oxigram-native (aarch64-musl)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@v2
+
+      # zig is the C compiler for the crates that ship C (ring, bundled SQLite)
+      # and the linker for the final binary; tools/zig-cc and tools/zig-link fix
+      # up the three flags zig spells differently.
+      - name: zig
+        run: |
+          set -euo pipefail
+          v=0.17.1
+          for name in "zig-x86_64-linux-$v.tar.xz" "zig-linux-x86_64-$v.tar.xz"; do
+            if curl -fsSL "https://ziglang.org/download/$v/$name" -o /tmp/zig.tar.xz; then
+              break
+            fi
+          done
+          sudo tar -xJf /tmp/zig.tar.xz -C /opt
+          sudo ln -sf /opt/zig*/zig /usr/local/bin/zig
+          zig version
+
+      - name: build
+        env:
+          CC_aarch64_unknown_linux_musl: ${{ github.workspace }}/tools/zig-cc
+          AR_aarch64_unknown_linux_musl: zig ar
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ github.workspace }}/tools/zig-link
+          # No fontconfig headers in a musl build, no libfontconfig on the
+          # glasses: the dlopen flavour is a no-op at runtime there.
+          RUST_FONTCONFIG_DLOPEN: "1"
+        run: |
+          chmod +x tools/zig-cc tools/zig-link
+          cargo build --release --target aarch64-unknown-linux-musl \
+            -p oxigram-native --no-default-features --features device
+          file target/aarch64-unknown-linux-musl/release/oxigram-native
+          ls -l target/aarch64-unknown-linux-musl/release/oxigram-native
+          sha256sum target/aarch64-unknown-linux-musl/release/oxigram-native
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oxigram-native-aarch64-musl
+          path: target/aarch64-unknown-linux-musl/release/oxigram-native
+          if-no-files-found: error

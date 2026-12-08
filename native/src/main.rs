@@ -39,12 +39,17 @@ mod sending;
 mod settings;
 mod signin;
 mod single;
+// XREAL: the tray needs GTK and winit's window handle; the device has neither.
+#[cfg(feature = "desktop")]
 mod tray;
 mod typing;
 mod update;
 #[cfg(test)]
 mod layout_shot;
 mod video;
+// XREAL One Pro: the panel backend (see src/device/).
+#[cfg(feature = "device")]
+mod device;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -294,6 +299,11 @@ fn main() {
         .expect("tokio runtime");
     let _ = RUNTIME.set(runtime);
 
+    // XREAL: on the glasses the backend is our own platform (no winit, no
+    // display server); it is installed before the first window exists.
+    #[cfg(feature = "device")]
+    device::install();
+    #[cfg(not(feature = "device"))]
     select_renderer();
     let ui = AppWindow::new().expect("window");
     // The language: the saved choice, or the system's.
@@ -480,14 +490,21 @@ fn main() {
         }
     });
 
+    // XREAL: no tray and no desktop autostart on the glasses.
+    #[cfg(feature = "desktop")]
     tray::install_notifier(&tg().ui);
     login_step(async { tg().state().await });
     // Shown before the tray hooks the window's events; the loop outlives the
     // window so the app can sit in the tray.
     ui.show().expect("window");
+    #[cfg(feature = "device")]
+    device::attach(&ui);
+    #[cfg(feature = "desktop")]
     let _tray_timer = tray::init(&ui);
     single::listen(&ui);
+    #[cfg(feature = "desktop")]
     autostart::sync(with_app(|app| app.settings.autostart).unwrap_or(false));
+    #[cfg(feature = "desktop")]
     if autostart::launched_by_system() {
         // Quietly in the tray; without a tray, minimized.
         if tray::available() {

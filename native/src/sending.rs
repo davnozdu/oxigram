@@ -19,6 +19,7 @@ use oxigram_core::actions::{self, AlbumItem, OutgoingFile};
 use oxigram_core::error::UiError;
 use oxigram_core::{tr, trn};
 use oxigram_core::store::chats::MessageRow;
+#[cfg(feature = "desktop")]
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
@@ -302,6 +303,7 @@ fn pick_files() {
         return;
     }
     let mut dialog = rfd::AsyncFileDialog::new().set_title(tr!("Choose files"));
+    #[cfg(feature = "desktop")]
     if let Some(ui) = ui()
         && let Some(with_parent) = ui
             .window()

@@ -438,6 +438,14 @@ impl Drop for Engine {
     }
 }
 
+/// XREAL: no audio device on the glasses; the same entry point answers with an
+/// error so the UI reports it instead of trying to open ALSA.
+#[cfg(not(feature = "desktop"))]
+fn worker_main(_path: &Path, _shared: &Arc<Shared>) -> Result<(), String> {
+    Err("no audio output in this build".to_owned())
+}
+
+#[cfg(feature = "desktop")]
 fn worker_main(path: &Path, shared: &Arc<Shared>) -> Result<(), String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
@@ -549,6 +557,7 @@ impl Buf {
     }
 }
 
+#[cfg(feature = "desktop")]
 fn build<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,

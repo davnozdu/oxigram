@@ -15,7 +15,9 @@ use std::time::Duration;
 
 use slint::ComponentHandle;
 
-use crate::{AppWindow, tray};
+use crate::{AppWindow};
+#[cfg(feature = "desktop")]
+use crate::tray;
 
 const LOCK_FILE: &str = "oxigram.single";
 const PORT_FILE: &str = "oxigram.port";
@@ -96,7 +98,10 @@ pub fn listen(ui: &AppWindow) {
             let mut buf = [0u8; MAGIC.len()];
             if stream.read_exact(&mut buf).is_ok() && buf == *MAGIC.as_bytes() {
                 let _ = stream.write_all(b"ok");
+                #[cfg(feature = "desktop")]
                 let _ = weak.upgrade_in_event_loop(|ui| tray::show_window(&ui));
+                #[cfg(not(feature = "desktop"))]
+                let _ = &weak;
             }
         }
     });

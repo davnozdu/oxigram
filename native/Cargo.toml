@@ -15,13 +15,25 @@ oxigram-core = { path = "../core" }
 # Software renderer is the default (see [features]): no OpenGL context, whose
 # driver memory would cost more than the whole UI. No accessibility tree for now (AccessKit keeps
 # a second copy of every widget).
+# XREAL: the winit backend moved into the "desktop" feature, so a device build
+# (--no-default-features --features device) links no windowing system at all.
 slint = { version = "1.18", default-features = false, features = [
     "std",
-    "backend-winit",
     "renderer-software",
     "compat-1-2",
-    "unstable-winit-030",
+    # Embedded SVG/PNG icons in app.slint; without it the generated code has no
+    # loader for them.
+    "image-default-formats",
 ] }
+# XREAL: a musl cross build has no fontconfig headers, and the glasses have no
+# libfontconfig either. The dlopen flavour skips pkg-config at build time and
+# only tries to load the library when a system font is asked for; every font the
+# UI needs is embedded in the .slint file instead.
+# XREAL: normally a backend (winit/linuxkms) enables the image decoders; a
+# device build has no backend at all, so they are asked for here — app.slint
+# embeds SVG/PNG icons and the generated code needs the loader.
+i-slint-core = { path = "vendor/i-slint-core-1.18.1", features = ["image-decoders"] }
+fontique = { version = "0.11.1", features = ["fontconfig-dlopen"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "6"
@@ -41,12 +53,14 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 # opus-decoder; cpal does the output (WASAPI / CoreAudio / ALSA).
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "aac", "isomp4", "ogg", "vorbis", "flac", "wav", "pcm", "alac"] }
 opus-decoder = "0.1"
-cpal = "0.16"
+# XREAL: ALSA headers are not on the glasses; playback is a desktop feature.
+cpal = { version = "0.16", optional = true }
 
 # System tray and notifications.
 # No libxdo: the tray menu has no predefined copy/paste items that need it,
 # and one shared library less keeps the Linux build starting on more systems.
-tray-icon = { version = "0.24", default-features = false, features = ["gtk"] }
+# XREAL: tray-icon pulls in GTK, which does not exist on the device.
+tray-icon = { version = "0.24", default-features = false, features = ["gtk"], optional = true }
 notify-rust = "4.19"
 # The system's language, for the interface's default language.
 sys-locale = "0.3"
@@ -87,7 +101,7 @@ objc2-core-foundation = "0.3"
 # when the feature is enabled.
 [target.'cfg(target_os = "linux")'.dependencies]
 # tray-icon on Linux needs a GTK main loop, run on a thread of its own.
-gtk = "0.18"
+gtk = { version = "0.18", optional = true }
 # Checking that the AppIndicator library loads before tray-icon asks for it.
 libc = "0.2"
 gstreamer = { version = "0.25", optional = true }
@@ -98,7 +112,20 @@ gstreamer-video = { version = "0.25", optional = true }
 # Never enabled: marks the country names in countries.rs for the
 # translation check (src/i18n.rs scans the sources for tr!).
 i18n_marks = []
-default = ["gpu"]
+default = ["gpu", "desktop"]
+# XREAL: everything that needs a desktop session — the winit backend, the tray
+# (GTK), audio output (ALSA/CoreAudio) and the file dialogs' parent window.
+# Without it the binary is a plain Slint renderer with no windowing system.
+desktop = [
+    "dep:cpal",
+    "dep:tray-icon",
+    "dep:gtk",
+    "slint/backend-winit",
+    "slint/unstable-winit-030",
+]
+# XREAL One Pro: no window system, no GPU. Frames go to the panel through
+# helper/xreal-fb; see src/device/.
+device = []
 # OpenGL rendering through femtovg. Built in by default so one binary has both
 # renderers; which one runs is chosen at start-up from the "GPU rendering"
 # setting (software is the default: ~8 MB, while the OpenGL driver alone adds

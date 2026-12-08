@@ -16,6 +16,7 @@ use oxigram_core::chats;
 use oxigram_core::store::chats::MessageRow;
 use oxigram_core::tr;
 use slint::ComponentHandle;
+#[cfg(feature = "desktop")]
 use slint::winit_030::WinitWindowAccessor;
 
 use crate::{FileItem, RUNTIME, format, tg, ui, with_app};
@@ -270,6 +271,7 @@ fn save_as(row: MessageRow) {
     if let Some(dir) = dirs::download_dir() {
         dialog = dialog.set_directory(dir);
     }
+    #[cfg(feature = "desktop")]
     if let Some(ui) = ui()
         && let Some(with_parent) = ui.window().with_winit_window(|w| dialog.clone().set_parent(w))
     {

@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""The linker step of a static aarch64-musl build, through zig's lld.
+
+`zig cc` is a full driver: even when rustc passes `-nostartfiles` it adds its own
+musl `crt1.o`, and the link dies with `duplicate symbol: _start` (crt1.c versus
+rustc's self-contained one). `-nostdlib` turns that off, and rustc supplies
+everything itself: crt1/crti/crtbegin, `-lc` and `-lunwind` from
+`lib/rustlib/aarch64-unknown-linux-musl/lib/self-contained`.
+
+The target and flag fix-ups are shared with tools/zig-cc.
+"""
+import subprocess
+import sys
+
+GOOD = "--target=aarch64-linux-musl"
+DROP = {"-Wl,--fix-cortex-a53-843419"}
+
+
+def triple(value: str) -> str:
+    return GOOD.split("=", 1)[1] if "aarch64" in value and "musl" in value else value
+
+
+def rewrite(args):
+    out, saw_target, index = [], False, 0
+    while index < len(args):
+        arg = args[index]
+        if arg in DROP:
+            index += 1
+            continue
+        if arg == "-mcpu=cortex-a53":
+            out.append("-mcpu=cortex_a53")
+            index += 1
+            continue
+        if arg in ("-target", "--target") and index + 1 < len(args):
+            out += ["-target", triple(args[index + 1])]
+            saw_target = True
+            index += 2
+            continue
+        if arg.startswith("-target=") or arg.startswith("--target="):
+            out.append("--target=" + triple(arg.split("=", 1)[1]))
+            saw_target = True
+            index += 1
+            continue
+        out.append(arg)
+        index += 1
+    if not saw_target:
+        out.insert(0, GOOD)
+    return out
+
+
+sys.exit(subprocess.call(["zig", "cc", "-nostdlib", *rewrite(sys.argv[1:])]))
