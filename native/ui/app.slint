@@ -4355,7 +4355,7 @@ export component AppWindow inherits Window {
                         if root.narrow: Rectangle {
                             width: 30px;
                             height: 36px;
-                            back-touch := TouchArea {
+                            narrow-back := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
                                     root.close-chat();
@@ -4367,7 +4367,7 @@ export component AppWindow inherits Window {
                                 height: parent.height;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
-                                color: back-touch.has-hover ? Theme.accent : Theme.text;
+                                color: narrow-back.has-hover ? Theme.accent : Theme.text;
                                 font-size: 26px * Theme.scale;
                             }
                         }
