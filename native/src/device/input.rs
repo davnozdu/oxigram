@@ -112,12 +112,11 @@ fn dispatch(line: &str) {
         // Asks the shell for its keyboard without a focus change: used by the
         // temple-button path and by tests.
         "kb" => {
-            let initial = rest.to_owned();
             let _ = std::thread::Builder::new()
                 .name("keyboard".into())
                 .stack_size(64 * 1024)
-                .spawn(move || {
-                    if let Some(text) = super::keyboard::request("TEXT", &initial) {
+                .spawn(|| {
+                    if let Some(text) = super::keyboard::request("TEXT") {
                         inject_text(&text);
                     }
                 });

@@ -1,0 +1,3 @@
+[submodule "helper/third_party/xreal-kbd"]
+	path = helper/third_party/xreal-kbd
+	url = https://github.com/davnozdu/xreal-kbd.git

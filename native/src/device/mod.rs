@@ -195,7 +195,7 @@ pub fn attach(ui: &AppWindow) {
             .name("keyboard".into())
             .stack_size(64 * 1024)
             .spawn(|| {
-                if let Some(text) = keyboard::request("TEXT", "") {
+                if let Some(text) = keyboard::request("TEXT") {
                     input::inject_text(&text);
                 }
             });

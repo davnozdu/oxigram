@@ -4,6 +4,11 @@
 zig ships glibc headers and stub libraries for a pinned version, so asking for
 `aarch64-linux-gnu.2.17` produces a binary that runs on the device's 2.25 without
 the hand-made stub libraries the C portal builds use.
+
+Three pieces go in: our frame blitter, the OSD/keys layer the glasses need for
+any drawing at all (`osd/`, taken from xreal-plex where the vendor ABI was first
+worked out) and the shared keyboard (`third_party/xreal-kbd`, a submodule — one
+keyboard for the launcher, the player, the file manager and this client).
 """
 import shutil
 import subprocess
@@ -14,12 +19,25 @@ ROOT = Path(__file__).resolve().parent
 OUT = ROOT.parent / "dist" / "xreal-fb"
 GLIBC = "2.17"
 
+SOURCES = [
+    ROOT / "xreal-fb.c",
+    ROOT / "osd" / "osd.c",
+    ROOT / "osd" / "keys.c",
+    ROOT / "third_party" / "xreal-kbd" / "kbd.c",
+]
+
+INCLUDES = [ROOT, ROOT / "osd", ROOT / "third_party" / "xreal-kbd"]
+
 
 def main() -> int:
     zig = shutil.which("zig")
     if zig is None:
         print("zig is not installed", file=sys.stderr)
         return 1
+    for source in SOURCES:
+        if not source.is_file():
+            print(f"missing {source} — is the xreal-kbd submodule checked out?", file=sys.stderr)
+            return 1
     OUT.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         zig, "cc",
@@ -28,9 +46,10 @@ def main() -> int:
         "-mcpu=cortex_a53",
         "-fno-stack-protector",
         "-Wall", "-Wextra",
-        str(ROOT / "xreal-fb.c"),
+        *[f"-I{path}" for path in INCLUDES],
+        *[str(source) for source in SOURCES],
         "-o", str(OUT),
-        "-ldl", "-lm",
+        "-ldl", "-lm", "-lpthread",
     ]
     print(" ".join(cmd))
     subprocess.run(cmd, check=True)
