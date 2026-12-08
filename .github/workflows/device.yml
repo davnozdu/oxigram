@@ -47,12 +47,14 @@ jobs:
         env:
           CC_aarch64_unknown_linux_musl: ${{ github.workspace }}/tools/zig-cc
           AR_aarch64_unknown_linux_musl: zig ar
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ github.workspace }}/tools/zig-link
+          # rust-lld from rustup: a real linker, so no duplicate crt1.o from a
+          # compiler driver, and no ELF linker on macOS at all.
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ github.workspace }}/tools/rustlld
           # No fontconfig headers in a musl build, no libfontconfig on the
           # glasses: the dlopen flavour is a no-op at runtime there.
           RUST_FONTCONFIG_DLOPEN: "1"
         run: |
-          chmod +x tools/zig-cc tools/zig-link
+          chmod +x tools/zig-cc tools/rustlld
           cargo build --release --target aarch64-unknown-linux-musl \
             -p oxigram-native --no-default-features --features device
           file target/aarch64-unknown-linux-musl/release/oxigram-native

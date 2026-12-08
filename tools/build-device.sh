@@ -7,8 +7,8 @@
 #
 # Why static musl: the glasses run glibc 2.25, and the upstream binaries want
 # 2.31+. A static musl binary does not care. The C compiler for crates that
-# build C (ring, bundled SQLite) is zig — see tools/zig-cc for the two flags it
-# has to rewrite.
+# build C (ring, bundled SQLite) is zig (tools/zig-cc), and the linker is
+# rust-lld (tools/rustlld) — rustc's own multi-target ELF linker.
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -19,7 +19,7 @@ cd "$ROOT"
 
 export CC_aarch64_unknown_linux_musl="$ROOT/tools/zig-cc"
 export AR_aarch64_unknown_linux_musl="zig ar"
-export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$ROOT/tools/zig-cc"
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$ROOT/tools/rustlld"
 # No fontconfig headers in a musl cross build; the dlopen flavour is asked for in
 # native/Cargo.toml, this is the belt for the sys crate's own build script.
 export RUST_FONTCONFIG_DLOPEN=1
