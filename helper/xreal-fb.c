@@ -155,7 +155,11 @@ static int sink_draw(struct sink *s, struct osd *d) {
  */
 
 static void write_bmp(const char *path, const uint16_t *pixels, int width, int height) {
-    FILE *file = fopen(path, "wb");
+    /* Through a temporary name: a dump that is being taken while somebody pulls
+     * it must not look like a half-drawn screen. */
+    char temporary[512];
+    snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+    FILE *file = fopen(temporary, "wb");
     if (!file) return;
     int row = (width * 3 + 3) & ~3;
     uint32_t size = 54u + (uint32_t)row * (uint32_t)height;
@@ -191,6 +195,7 @@ static void write_bmp(const char *path, const uint16_t *pixels, int width, int h
     }
     free(line);
     fclose(file);
+    rename(temporary, path);
 }
 
 struct dumper {
@@ -199,10 +204,29 @@ struct dumper {
     volatile int stop;
 };
 
+static uint16_t *osd_pixels_at(struct osd *d, int index) {
+    uint32_t *pixels = d->cached_pixels[index] ? d->cached_pixels[index] : d->frames[index].pixels;
+    return (uint16_t *)pixels;
+}
+
+/* osd_present advances `current` after sending a frame, so the picture that is
+ * on screen is not the one `current` points at — take the busiest buffer. */
 static void *dump_loop(void *arg) {
     struct dumper *dumper = arg;
     while (!dumper->stop) {
-        write_bmp(dumper->path, osd_pixels(dumper->display), OSD_WIDTH, OSD_HEIGHT);
+        struct osd *d = dumper->display;
+        int best = -1;
+        size_t best_score = 0;
+        for (int i = 0; i < d->num_buffers; i++) {
+            const uint16_t *pixels = osd_pixels_at(d, i);
+            size_t score = 0;
+            for (size_t p = 0; p < (size_t)OSD_WIDTH * OSD_HEIGHT; p += 997) score += pixels[p] != 0;
+            if (score > best_score) {
+                best_score = score;
+                best = i;
+            }
+        }
+        if (best >= 0) write_bmp(dumper->path, osd_pixels_at(d, best), OSD_WIDTH, OSD_HEIGHT);
         struct timespec nap = {.tv_sec = 0, .tv_nsec = 700 * 1000 * 1000};
         nanosleep(&nap, NULL);
     }
@@ -268,6 +292,8 @@ static int ctl_open(void) {
 int main(void) {
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
+    /* A crash or a kill must not swallow the diagnostics the vendor stack prints. */
+    setvbuf(stdout, NULL, _IONBF, 0);
 
     struct osd display;
     if (osd_open(&display, 1) != 0) {

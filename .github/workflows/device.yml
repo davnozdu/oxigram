@@ -20,6 +20,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # the keyboard is a submodule (helper/third_party/xreal-kbd)
+          submodules: recursive
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -72,6 +75,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: zig
         run: |
