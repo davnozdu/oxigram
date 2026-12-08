@@ -356,15 +356,24 @@ static long now_ms(void) {
 
 static void watch_temple(int fd, long *last_tap) {
     struct input_event event;
+    const char *keylog = getenv("XREAL_FB_KEYLOG");
     while (fd >= 0 && read(fd, &event, sizeof(event)) == (ssize_t)sizeof(event)) {
-        if (event.type != EV_KEY || event.code != KEY_CODE_ALT || event.value != 1) continue;
+        if (keylog && *keylog && event.type == EV_KEY) {
+            printf("temple: code=%d value=%d\n", event.code, event.value);
+            fflush(stdout);
+        }
+        if (event.type != EV_KEY || event.value != 1) continue;
         long tap = now_ms();
+        /* Any temple button twice in half a second. The right temple on this unit
+         * reports as the volume rocker (103/108), not as 431, and only those two
+         * codes ever reach this process — binding one code would have been blind. */
         if (*last_tap != 0 && tap - *last_tap <= 500) {
             *last_tap = 0;
             send_input("kb\n");
         } else {
             *last_tap = tap;
         }
+        (void)event.code;
     }
 }
 
@@ -410,6 +419,7 @@ int main(void) {
      * on the right temple button asks the client for the keyboard. */
     int temple = keys_open();
     long last_tap = 0;
+    printf("temple: fd=%d\n", temple);
     char ctl_buf[256];
     size_t ctl_used = 0;
 
