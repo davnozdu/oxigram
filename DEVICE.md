@@ -45,8 +45,15 @@ covers:
 | `small` | 640x405 | 1280x810 | centred, out of the way |
 
 Text size inside the mode is upstream's own "Размер текста" setting
-(`scale()` in `settings.rs`), so it composes with the mode instead of fighting
-it.
+(`scale()` in `settings.rs`) multiplied by `XREAL_TG_TEXT` (default 1.25): the
+2x layout gives 30 px glyphs, the boost takes them to ~37 px, which is the size
+that reads without the colour fringing thin strokes get on this panel. Both are
+runtime knobs, so nothing has to be rebuilt to change them.
+
+`column` and `small` also switch the interface to one pane at a time: the chat
+list gives way to the open chat and the chat header grows a back arrow
+(`narrow` in `app.slint`), because 340 px of list out of 720 px leaves too
+little room for text.
 
 ## Build
 

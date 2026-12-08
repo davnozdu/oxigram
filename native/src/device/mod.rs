@@ -103,6 +103,17 @@ pub fn mode() -> Mode {
     selected(wanted.as_deref())
 }
 
+/// Extra text scale on top of the 2x layout: `XREAL_TG_TEXT`, default 1.25.
+/// 15 px * 1.25 * 2 = 37 px on the panel, which is the size that reads without
+/// the colour fringing that thin strokes get on this display.
+pub fn text_boost() -> f32 {
+    std::env::var("XREAL_TG_TEXT")
+        .ok()
+        .and_then(|value| value.trim().parse::<f32>().ok())
+        .filter(|value| (0.5..=3.0).contains(value))
+        .unwrap_or(1.25)
+}
+
 fn selected(name: Option<&str>) -> Mode {
     name.and_then(Mode::from_name).unwrap_or(Mode::Column)
 }
@@ -176,6 +187,8 @@ pub fn attach(ui: &AppWindow) {
 
     screen::init(w * 2, h * 2, mode.origin());
     input::start(ui.as_weak());
+    // One pane at a time: the chat list gives way to the open chat.
+    ui.set_narrow(mode != Mode::Full);
     eprintln!(
         "xreal: mode {} — {}x{} physical at {},{}",
         mode.name(),

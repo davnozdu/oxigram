@@ -3426,6 +3426,9 @@ export component AppWindow inherits Window {
 
     // Open chat
     in property <bool> chat-open;
+    // XREAL: a narrow window (the glasses) shows one pane at a time: the chat
+    // list gives way to the open chat and its header grows a back arrow.
+    in property <bool> narrow;
     in property <string> chat-title;
     in property <string> chat-initial;
     in property <color> chat-color;
@@ -4020,7 +4023,10 @@ export component AppWindow inherits Window {
 
         // ---- Left pane: search and chats
         Rectangle {
-            width: 340px;
+            // XREAL: in narrow mode the list is replaced by the open chat, so
+            // 340 px are not eaten out of a 720 px window.
+            width: root.narrow && root.chat-open ? 0px : 340px;
+            visible: !(root.narrow && root.chat-open);
             background: Theme.raised;
             VerticalLayout {
                 HorizontalLayout {
@@ -4271,6 +4277,7 @@ export component AppWindow inherits Window {
 
         Rectangle {
             width: 1px;
+            visible: !(root.narrow && root.chat-open);
             background: Theme.border;
         }
 
@@ -4343,6 +4350,27 @@ export component AppWindow inherits Window {
                         padding-left: 14px;
                         padding-right: 14px;
                         spacing: 10px;
+                        // XREAL: back to the chat list when the window shows one
+                        // pane at a time.
+                        if root.narrow: Rectangle {
+                            width: 30px;
+                            height: 36px;
+                            back-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.close-chat();
+                                }
+                            }
+                            Text {
+                                text: "‹";
+                                width: parent.width;
+                                height: parent.height;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                color: back-touch.has-hover ? Theme.accent : Theme.text;
+                                font-size: 26px * Theme.scale;
+                            }
+                        }
                         VerticalLayout {
                             alignment: center;
                             Avatar {

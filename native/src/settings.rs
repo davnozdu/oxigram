@@ -261,10 +261,20 @@ pub fn wire(window: &AppWindow) {
 
 /// The message text scale of a "Text size" choice (as in the WebView build).
 fn scale(size: &str) -> f32 {
-    match size {
+    let base = match size {
         "small" => 0.9,
         "large" => 1.12,
         _ => 1.0,
+    };
+    // XREAL: the 2x layout already doubles the glyphs; this is the extra that
+    // makes a 15 px line read comfortably on a 1080p near-eye panel.
+    #[cfg(feature = "device")]
+    {
+        base * crate::device::text_boost()
+    }
+    #[cfg(not(feature = "device"))]
+    {
+        base
     }
 }
 
