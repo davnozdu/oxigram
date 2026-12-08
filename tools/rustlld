@@ -60,9 +60,12 @@ def main() -> int:
     shim()
     lld = f"{sysroot}/lib/rustlib/{host}/bin/rust-lld"
     args = rewrite(sys.argv[1:])
-    if not any(a in ("-flavor", "--flavor") for a in args):
-        args = ["-flavor", "gnu", *args]
-    return subprocess.call([lld, "-L", str(SHIM), *args])
+    # The flavor must be the *first* argument: rust-lld is the generic driver and
+    # reads argv[1] to decide whether it is ld.lld or ld64.lld.
+    head = ["-flavor", "gnu"]
+    if any(a in ("-flavor", "--flavor") for a in args):
+        head = []
+    return subprocess.call([lld, *head, "-L", str(SHIM), *args])
 
 
 if __name__ == "__main__":
