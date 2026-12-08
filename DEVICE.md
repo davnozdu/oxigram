@@ -13,7 +13,8 @@ upstream file, so moving to the next upstream release is a rebase, not a rewrite
 |---|---|
 | `native/src/device/` | the platform: Slint software renderer → RGB565, frame file, input FIFO, layout modes |
 | `helper/` | `xreal-fb`, the C program that owns the vendor display stack and blits frames into the OSD video layer |
-| `tools/zig-cc`, `tools/zig-link`, `tools/build-device.sh` | aarch64-musl cross build |
+| `device/telegram/` | `app.conf` and `start.sh` for the launcher's menu |
+| `tools/zig-cc`, `tools/rustlld`, `tools/build-device.sh`, `tools/deploy.sh` | aarch64 cross build and upload |
 | `tools/sync-upstream.sh` | rebase onto a new upstream tag |
 | `.github/workflows/device.yml` | CI build (GitHub, not a laptop) |
 
@@ -83,6 +84,29 @@ Input comes back the same way: `helper/xreal-fb` writes one command per line int
 `device/input.rs` turns those into Slint events. Gestures are not implemented
 yet; the FIFO already speaks in logical coordinates, which is what a swipe will
 need.
+
+## The keyboard
+
+There is none on the glasses, but the launcher has one: it draws it with the
+temple buttons and offers it to any process through a file,
+
+```text
+/usrdata/opt/var/kb.req      "TITLE|initial|/usrdata/.../answer"
+```
+
+Two things had to be arranged for the client to use it:
+
+* the launcher only serves that file from its own event loop, and it blocks in
+  `launch_app` waiting for the process it started — so `start.sh` detaches and
+  exits at once, and the two processes keep running behind it;
+* the keyboard is drawn on the same OSD layers the helper owns, so the helper
+  accepts `pause`/`resume`/`quit` on `/tmp/xreal-fb.ctl` and the client pauses it
+  while the keyboard is up (`device/keyboard.rs`).
+
+Every field that takes focus calls `DeviceKeyboard.want()` (a global in
+`app.slint`); the answer is typed back into that field as key events, which is
+exactly what a physical keyboard would produce. The launcher caps the answer at
+95 characters (`out[96]` in `main.c`), so long messages need more than one go.
 
 ## Updating to a new upstream release
 
