@@ -600,6 +600,14 @@ fn open(id: i32) {
         "sticker" => {}
         "video" | "gif" | "round" => {
             if row.playable {
+                // XREAL: stream directly over local HTTP Range into xreal_miniplay
+                // instead of downloading the whole video to eMMC first.
+                #[cfg(feature = "device")]
+                {
+                    crate::device::stream_video(peer, id);
+                    return;
+                }
+                #[cfg(not(feature = "device"))]
                 show(id, peer, row.file_size, Shown::Player);
             } else {
                 crate::menus::toast(tr!("This video format is not supported yet"));

@@ -561,6 +561,68 @@ async fn download_to(
     Ok(())
 }
 
+/// XREAL: random-access chunk reader for streaming a Telegram video/media
+/// directly over local HTTP Range without downloading the whole file first.
+pub struct StreamMedia {
+    client: grammers_client::Client,
+    media: grammers_client::media::Media,
+    pub size: u64,
+    pub mime: String,
+}
+
+impl StreamMedia {
+    /// grammers' chunk size for `iter_download` (512 KiB).
+    pub const CHUNK: u64 = 512 * 1024;
+
+    /// Fetches one 512 KiB chunk at `index` (byte offset = index * 512 KiB).
+    pub async fn read_chunk(&self, index: i32) -> Result<Vec<u8>, UiError> {
+        let chunk = self
+            .client
+            .iter_download(&self.media)
+            .skip_chunks(index)
+            .next()
+            .await?
+            .unwrap_or_default();
+        Ok(chunk)
+    }
+}
+
+/// Resolves a message's media handle so it can be streamed on demand.
+pub async fn prepare_stream(
+    tg: &Telegram,
+    peer_id: i64,
+    message_id: i32,
+) -> Result<StreamMedia, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let message = handles
+        .client
+        .get_messages_by_id(peer, &[message_id])
+        .await?
+        .into_iter()
+        .next()
+        .flatten()
+        .ok_or_else(|| UiError::new("NOT_FOUND", "message not found"))?;
+    let media = media::media_of(&message)
+        .ok_or_else(|| UiError::new("NOT_FOUND", "message has no media"))?;
+    if media::is_ephemeral(&media) {
+        return Err(UiError::new("FORBIDDEN", "ephemeral media"));
+    }
+    let size = media.size().unwrap_or(0).max(0) as u64;
+    let mime = match &media {
+        grammers_client::media::Media::Document(doc) => {
+            doc.mime_type().unwrap_or("video/mp4").to_owned()
+        }
+        _ => "application/octet-stream".to_owned(),
+    };
+    Ok(StreamMedia {
+        client: handles.client.clone(),
+        media,
+        size,
+        mime,
+    })
+}
+
 /// Downloads the attachment of a message into `dir` under its own name (made
 /// unique) and returns the full path, reporting the bytes received so far
 /// through `progress`. `name` overrides the file name ("Сохранить как…").

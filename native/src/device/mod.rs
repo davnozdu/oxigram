@@ -21,6 +21,7 @@ mod input;
 mod keyboard;
 mod nav;
 mod screen;
+mod stream;
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -134,6 +135,12 @@ pub fn zoom() -> f32 {
 /// Hands a local video/media file off to `helper/xreal-fb` -> `xreal_miniplay`.
 pub fn play_media(path: &Path) -> bool {
     keyboard::send_ctl(&format!("play {}", path.display()))
+}
+
+/// Streams a Telegram video/GIF/round note directly into `xreal_miniplay`
+/// over local HTTP Range without downloading the whole file first.
+pub fn stream_video(peer_id: i64, message_id: i32) {
+    stream::start_video(peer_id, message_id);
 }
 
 fn selected(name: Option<&str>) -> Mode {

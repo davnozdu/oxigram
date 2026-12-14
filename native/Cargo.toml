@@ -34,7 +34,7 @@ slint = { version = "1.18", default-features = false, features = [
 # embeds SVG/PNG icons and the generated code needs the loader.
 i-slint-core = { path = "vendor/i-slint-core-1.18.1", features = ["image-decoders", "svg"] }
 fontique = { version = "0.11.1", features = ["fontconfig-dlopen"] }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "6"
 serde = { version = "1", features = ["derive"] }
