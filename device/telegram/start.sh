@@ -27,6 +27,16 @@ export XREAL_FB_KEYLOG=${XREAL_FB_KEYLOG:-0}
 
 mkdir -p "$OXIGRAM_HOME"
 
+# Ensure the Bluetooth/phone remote bridge is running (UDP 8769 -> 127.0.0.1:8770).
+if [ -x /usrdata/opt/bin/xreal_rc_glass ] && ! ps | grep -q "[/]usrdata/opt/bin/xreal_rc_glass"; then
+    /usrdata/opt/bin/xreal_rc_glass >/dev/null 2>&1 &
+fi
+
+# Telegram MTProto stalls if launched before the glasses clock is synced (+41d jump).
+if [ ! -f /tmp/time.synced ] && [ -x /usrdata/opt/bin/xreal_timesync ]; then
+    /usrdata/opt/bin/xreal_timesync >/dev/null 2>&1 || true
+fi
+
 rm -f "$XREAL_FB_CTL" "$XREAL_KB_ANSWER" "$XREAL_TG_FB"
 
 "$DIR/xreal-fb" > /tmp/xreal-fb.log 2>&1 &
