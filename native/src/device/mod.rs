@@ -19,9 +19,11 @@
 
 mod input;
 mod keyboard;
+mod nav;
 mod screen;
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
@@ -53,9 +55,11 @@ type Job = Box<dyn FnOnce() + Send>;
 /// How much of the panel the interface covers.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
+    /// Glasses-adapted safe area (1600x960 centered on 1920x1080, single pane).
+    Glasses,
     /// The whole panel: chat list and conversation side by side.
     Full,
-    /// A phone-width column in the middle — the default for reading.
+    /// A phone-width column in the middle.
     Column,
     /// A smaller window still, out of the way of whatever else is on screen.
     Small,
@@ -65,6 +69,7 @@ impl Mode {
     /// Logical (layout) size. Physical = logical * 2.
     fn logical(self) -> (u32, u32) {
         match self {
+            Mode::Glasses => (800, 480),
             Mode::Full => (PANEL_W / 2, PANEL_H / 2),
             Mode::Column => (720, 540),
             Mode::Small => (640, 405),
@@ -81,6 +86,7 @@ impl Mode {
 
     fn from_name(name: &str) -> Option<Self> {
         match name {
+            "glasses" | "очки" => Some(Mode::Glasses),
             "full" | "полный" => Some(Mode::Full),
             "small" | "маленькое" => Some(Mode::Small),
             "column" | "колонка" => Some(Mode::Column),
@@ -90,6 +96,7 @@ impl Mode {
 
     pub fn name(self) -> &'static str {
         match self {
+            Mode::Glasses => "glasses",
             Mode::Full => "full",
             Mode::Column => "column",
             Mode::Small => "small",
@@ -97,22 +104,20 @@ impl Mode {
     }
 }
 
-/// `XREAL_TG_MODE=column|full|small` chooses the layout; without it the column,
-/// which is the readable one.
+/// `XREAL_TG_MODE=glasses|column|full|small` chooses the layout; default is
+/// `glasses` (1600x960 centered safe area, single pane, remote-first).
 pub fn mode() -> Mode {
     let wanted = std::env::var("XREAL_TG_MODE").ok();
     selected(wanted.as_deref())
 }
 
-/// Extra text scale on top of the 2x layout: `XREAL_TG_TEXT`, default 1.25.
-/// 15 px * 1.25 * 2 = 37 px on the panel, which is the size that reads without
-/// the colour fringing that thin strokes get on this display.
+/// Extra text scale on top of the 2x layout: `XREAL_TG_TEXT`, default 1.15.
 pub fn text_boost() -> f32 {
     std::env::var("XREAL_TG_TEXT")
         .ok()
         .and_then(|value| value.trim().parse::<f32>().ok())
         .filter(|value| (0.5..=3.0).contains(value))
-        .unwrap_or(1.25)
+        .unwrap_or(1.15)
 }
 
 /// `XREAL_TG_ZOOM` enlarges everything on the full panel: the layout is divided
@@ -126,8 +131,13 @@ pub fn zoom() -> f32 {
         .unwrap_or(1.0)
 }
 
+/// Hands a local video/media file off to `helper/xreal-fb` -> `xreal_miniplay`.
+pub fn play_media(path: &Path) -> bool {
+    keyboard::send_ctl(&format!("play {}", path.display()))
+}
+
 fn selected(name: Option<&str>) -> Mode {
-    name.and_then(Mode::from_name).unwrap_or(Mode::Column)
+    name.and_then(Mode::from_name).unwrap_or(Mode::Glasses)
 }
 
 struct Device {
@@ -224,8 +234,12 @@ pub fn attach(ui: &AppWindow) {
     // It comes up on a double tap of the right temple button (`input`, "kb"),
     // which the helper watches for, and it is gone as soon as it is confirmed.
     ui.global::<crate::DeviceKeyboard>().on_want(|| {});
-    // One pane at a time: the chat list gives way to the open chat.
+    // One pane at a time in glasses/column/small mode; enable glasses UI & remote hints.
+    ui.set_device_mode(true);
     ui.set_narrow(mode != Mode::Full);
+    ui.set_focus_chat_idx(0);
+    ui.set_focus_msg_idx(-1);
+    nav::update_hint(ui);
     eprintln!(
         "xreal: mode {} — {}x{} physical at {},{}, scale {}",
         mode.name(),

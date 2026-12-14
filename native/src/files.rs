@@ -302,8 +302,16 @@ fn default_name(row: &MessageRow) -> String {
 
 /// Opens a file with the system's application for it.
 fn open(path: &Path) {
+    // XREAL: play video/audio files via xreal_miniplay.
+    #[cfg(feature = "device")]
+    {
+        if !crate::device::play_media(path) {
+            crate::menus::toast(tr!("Could not open the file"));
+        }
+        return;
+    }
     // ShellExecuteW "open": the application associated with the file type.
-    #[cfg(windows)]
+    #[cfg(all(not(feature = "device"), windows))]
     let result: Result<(), ()> = {
         use std::os::windows::ffi::OsStrExt;
         use windows::Win32::UI::Shell::ShellExecuteW;
@@ -314,10 +322,11 @@ fn open(path: &Path) {
         // Values above 32 mean success.
         if code.0 as usize > 32 { Ok(()) } else { Err(()) }
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(all(not(feature = "device"), target_os = "macos"))]
     let result = std::process::Command::new("open").arg(path).spawn().map(drop).map_err(drop);
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(not(feature = "device"), unix, not(target_os = "macos")))]
     let result = std::process::Command::new("xdg-open").arg(path).spawn().map(drop).map_err(drop);
+    #[cfg(not(feature = "device"))]
     if result.is_err() {
         crate::menus::toast(tr!("Could not open the file"));
     }

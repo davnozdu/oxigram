@@ -293,6 +293,9 @@ pub fn apply_look(ui: &AppWindow) {
         return;
     };
     let theme = ui.global::<crate::Theme>();
+    // XREAL: dark OLED theme avoids glare on birdbath optics unless explicitly overridden.
+    #[cfg(feature = "device")]
+    let light = std::env::var("XREAL_TG_THEME").ok().as_deref() == Some("light");
     theme.set_light(light);
     theme.set_scale(scale(&size));
     ui.set_text_size_label(size_label(&size).into());

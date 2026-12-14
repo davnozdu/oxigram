@@ -59,7 +59,7 @@ pub fn request(title: &str) -> Option<String> {
 /// Writes one command into the helper's control FIFO; false when it is not
 /// there. O_NONBLOCK matters: opening a FIFO for writing blocks while nobody
 /// reads, and a dead helper must not hang the caller.
-fn helper(command: &str) -> bool {
+pub(super) fn send_ctl(command: &str) -> bool {
     let path = ctl_path();
     #[cfg(target_os = "linux")]
     let file = {
@@ -75,4 +75,8 @@ fn helper(command: &str) -> bool {
         Ok(mut file) => file.write_all(format!("{command}\n").as_bytes()).is_ok(),
         Err(_) => false,
     }
+}
+
+fn helper(command: &str) -> bool {
+    send_ctl(command)
 }

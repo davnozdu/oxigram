@@ -921,12 +921,21 @@ fn free_name(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 }
 
 fn open_external(path: &Path) {
-    #[cfg(windows)]
+    // XREAL: hand videos / GIFs off to helper/xreal-fb -> xreal_miniplay.
+    #[cfg(feature = "device")]
+    {
+        if !crate::device::play_media(path) {
+            crate::menus::toast(tr!("Could not open the player"));
+        }
+        return;
+    }
+    #[cfg(all(not(feature = "device"), windows))]
     let result = std::process::Command::new("explorer").arg(path).spawn();
-    #[cfg(target_os = "macos")]
+    #[cfg(all(not(feature = "device"), target_os = "macos"))]
     let result = std::process::Command::new("open").arg(path).spawn();
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(not(feature = "device"), unix, not(target_os = "macos")))]
     let result = std::process::Command::new("xdg-open").arg(path).spawn();
+    #[cfg(not(feature = "device"))]
     if result.is_err() {
         crate::menus::toast(tr!("Could not open the player"));
     }

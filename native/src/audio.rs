@@ -438,9 +438,115 @@ impl Drop for Engine {
     }
 }
 
-/// XREAL: no audio device on the glasses; the same entry point answers with an
-/// error so the UI reports it instead of trying to open ALSA.
-#[cfg(not(feature = "desktop"))]
+/// XREAL: stream decoded 48 kHz stereo s32le PCM directly to `xreal_audiod`
+/// over `/tmp/xreal-audiod.sock` (falling back to `/tmp/xreal-audiod-mix.sock`).
+#[cfg(all(not(feature = "desktop"), target_os = "linux"))]
+fn worker_main(path: &Path, shared: &Arc<Shared>) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    const OUT_RATE: u32 = 48_000;
+    const OUT_CHANNELS: usize = 2;
+
+    fn connect_audiod() -> Result<UnixStream, String> {
+        UnixStream::connect("/tmp/xreal-audiod.sock")
+            .or_else(|_| UnixStream::connect("/tmp/xreal-audiod-mix.sock"))
+            .map_err(|e| format!("xreal_audiod unavailable: {e}"))
+    }
+
+    let mut source = Source::open(path)?;
+    shared.buf.lock().unwrap_or_else(|e| e.into_inner()).rate = OUT_RATE;
+
+    let mut sock: Option<UnixStream> = None;
+    let mut chunk: Vec<f32> = Vec::new();
+    let mut mapped: Vec<f32> = Vec::new();
+    let mut resampled: Vec<f32> = Vec::new();
+    let mut pcm: Vec<u8> = Vec::new();
+    let mut resampler = Resampler::new(source.rate, OUT_RATE, OUT_CHANNELS);
+    let mut last_format = (source.rate, source.channels);
+    let mut at_eof = false;
+
+    loop {
+        if shared.stop.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let requested = shared.seek.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(seconds) = requested {
+            source.seek(seconds);
+            resampler.reset();
+            at_eof = false;
+            // Reconnect on seek so xreal_audiod drops previously buffered audio.
+            sock = None;
+        }
+        let paused = shared.paused.load(Ordering::Acquire);
+        if paused {
+            // Closing the producer socket makes xreal_audiod output silence immediately.
+            sock = None;
+            std::thread::sleep(Duration::from_millis(25));
+            continue;
+        }
+        if at_eof {
+            sock = None;
+            if !shared.finished.load(Ordering::Acquire) {
+                shared.finished.store(true, Ordering::Release);
+            }
+            std::thread::sleep(Duration::from_millis(60));
+            continue;
+        }
+        if sock.is_none() {
+            sock = Some(connect_audiod()?);
+        }
+
+        chunk.clear();
+        match source.read(&mut chunk) {
+            Ok(true) => {}
+            Ok(false) => {
+                at_eof = true;
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+        if (source.rate, source.channels) != last_format {
+            last_format = (source.rate, source.channels);
+            resampler = Resampler::new(source.rate, OUT_RATE, OUT_CHANNELS);
+        }
+        mapped.clear();
+        remap_channels(&chunk, source.channels, OUT_CHANNELS, &mut mapped);
+        resampled.clear();
+        resampler.process(&mapped, &mut resampled);
+
+        let vol = current_volume();
+        pcm.clear();
+        pcm.reserve(resampled.len() * 4);
+        for &s in &resampled {
+            let v = (s * vol).clamp(-1.0, 1.0);
+            let sample = (v * 2_147_483_647.0) as i32;
+            pcm.extend_from_slice(&sample.to_le_bytes());
+        }
+
+        if let Some(stream) = sock.as_mut() {
+            // Write in ~20 ms slices so pause/seek/stop stay responsive.
+            const SLICE: usize = (OUT_RATE as usize / 50) * OUT_CHANNELS * 4;
+            for part in pcm.chunks(SLICE) {
+                if shared.stop.load(Ordering::Acquire)
+                    || shared.paused.load(Ordering::Acquire)
+                    || shared.seek.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+                {
+                    break;
+                }
+                if stream.write_all(part).is_err() {
+                    sock = None;
+                    return Err("xreal_audiod write failed".to_owned());
+                }
+                let frames = (part.len() / (OUT_CHANNELS * 4)) as u64;
+                let mut b = shared.buf.lock().unwrap_or_else(|e| e.into_inner());
+                b.played += frames;
+            }
+        }
+    }
+}
+
+#[cfg(all(not(feature = "desktop"), not(target_os = "linux")))]
 fn worker_main(_path: &Path, _shared: &Arc<Shared>) -> Result<(), String> {
     Err("no audio output in this build".to_owned())
 }

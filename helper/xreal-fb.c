@@ -1,17 +1,6 @@
-/* xreal-fb — puts the Oxigram window on the XREAL One Pro panel, and brings up
- * the shared keyboard when the client asks for text.
- *
- * The glasses have no display server: `pilot` owns the panel and the only way to
- * draw on it is the OSD video layer of the vendor stack. This program owns that
- * layer and blits frames that the Rust client publishes into
- * /tmp/xreal-tg.fb. It also carries the shared on-screen keyboard — submodule
- * davnozdu/xreal-kbd, the same `kbd.c` the launcher, the player and the file
- * manager use — because that keyboard needs the same layer and the same
- * /dev/input/event0.
- *
- * Why a separate process: the Rust side has to stay a static musl binary, and a
- * static binary cannot dlopen libdisplayservice. Keeping the display stack here,
- * in C, also keeps the risky part small and reviewable.
+/* xreal-fb — puts the Oxigram window on the XREAL One Pro panel, receives
+ * Bluetooth/phone remote & temple button events, brings up the shared keyboard
+ * when asked, and hands videos off to xreal_miniplay.
  *
  * Frame file (little-endian):
  *   0  u32 magic "GTW1"
@@ -24,16 +13,26 @@
  *  64  RGB565 pixels
  *
  * Control FIFO (/tmp/xreal-fb.ctl, XREAL_FB_CTL):
- *   keyboard [title]   draw the keyboard, write what was typed to the answer file
+ *   keyboard [title]   draw the shared keyboard, write result to answer file
+ *   play <path>        release OSD, run xreal_miniplay on <path>, restore OSD
  *   quit               release the layer and exit
  *
- * The answer file (XREAL_KB_ANSWER, /tmp/xreal-tg.kb) holds one line: the text,
- * or an empty line when the keyboard was cancelled.
+ * Remote control:
+ *   - Writes /tmp/xreal_kbd.active while active so xreal-launcher yields keys
+ *     and xreal_rc_glass forwards raw D-pad codes (0xFF03..0xFF06) + MODE (373)
+ *     + ALT (431) + UP/DOWN (103/108) over UDP 127.0.0.1:8770.
+ *   - Grabs /dev/input/event0 so physical temple buttons work without duplicate
+ *     injection from xreal_rc_glass.
+ *   - Translates events into semantic navigation lines on /tmp/xreal-tg.keys:
+ *       nav up | nav down | nav left | nav right
+ *       nav ok | nav ok_long | nav back | nav menu | kb
  */
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -41,9 +40,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
-#include <linux/input.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -64,7 +64,7 @@ struct sink {
     uint8_t *map;
     size_t size;
     uint32_t last;
-    uint32_t origin[2];   /* where the current picture sits */
+    uint32_t origin[2];
     uint32_t size_px[2];
     int shown;
 };
@@ -82,6 +82,11 @@ static const char *answer_path(void) {
 static const char *ctl_path(void) {
     const char *path = getenv("XREAL_FB_CTL");
     return path && *path ? path : "/tmp/xreal-fb.ctl";
+}
+
+static const char *player_bin(void) {
+    const char *path = getenv("XREAL_PLAYER_BIN");
+    return path && *path ? path : "/usrdata/opt/packages/player/xreal_miniplay";
 }
 
 static int sink_open(struct sink *s) {
@@ -110,57 +115,10 @@ static int sink_open(struct sink *s) {
     return 0;
 }
 
-/* osd.c keeps its own accessor private; the fields are public, so the same
- * three lines live here. */
 static uint16_t *osd_pixels(struct osd *d) {
     uint32_t *pixels = d->cached_pixels[d->current] ? d->cached_pixels[d->current]
                                                     : d->frames[d->current].pixels;
     return (uint16_t *)pixels;
-}
-
-/* ---- the pointer ----
- *
- * There is no display server and no touch panel, so the UI cannot be driven by
- * focus alone: the two temple buttons move a ring over the picture and a long
- * press clicks where it stands. The client gets the same "move"/"click" lines a
- * mouse would produce, in logical pixels, so it does not know the difference.
- */
-static int cursor_x = -1, cursor_y = -1;
-static float cursor_scale = 2.0f;
-
-static void cursor_reset(uint32_t w, uint32_t h) {
-    if (cursor_x < 0 || (uint32_t)cursor_x >= w || (uint32_t)cursor_y >= h) {
-        cursor_x = (int)(w / 4);
-        cursor_y = (int)(h / 2);
-    }
-}
-
-static uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
-    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
-}
-
-/* A ring with a dark core: white alone disappears on the light chat bubbles,
- * black alone disappears on the dark theme. */
-static void cursor_draw(uint16_t *dst, int ox, int oy) {
-    if (cursor_x < 0) return;
-    int cx = ox + cursor_x, cy = oy + cursor_y;
-    for (int dy = -9; dy <= 9; dy++) {
-        for (int dx = -9; dx <= 9; dx++) {
-            int r2 = dx * dx + dy * dy;
-            if (r2 > 81) continue;
-            int x = cx + dx, y = cy + dy;
-            if (x < 0 || y < 0 || x >= OSD_WIDTH || y >= OSD_HEIGHT) continue;
-            uint16_t colour;
-            if (r2 >= 49) {
-                colour = rgb565(255, 255, 255);
-            } else if (r2 >= 25) {
-                colour = rgb565(0, 0, 0);
-            } else {
-                colour = rgb565(255, 210, 0);
-            }
-            dst[(size_t)y * OSD_WIDTH + (size_t)x] = colour;
-        }
-    }
 }
 
 /* Blits the newest complete frame. Returns 1 when something was drawn. */
@@ -176,7 +134,7 @@ static int sink_draw(struct sink *s, struct osd *d) {
     uint16_t *dst = osd_pixels(d);
     const uint16_t *src = (const uint16_t *)(s->map + HEADER);
 
-    /* A new size or place: wipe what the previous picture left behind. */
+    /* Clear all triple buffers when geometry changes or after resuming from player/kbd. */
     if (!s->shown || s->origin[0] != h.x || s->origin[1] != h.y || s->size_px[0] != h.w ||
         s->size_px[1] != h.h) {
         memset(dst, 0, d->frame_bytes);
@@ -192,24 +150,65 @@ static int sink_draw(struct sink *s, struct osd *d) {
         memcpy(drow, src + (size_t)row * h.stride, (size_t)h.w * 2);
     }
     s->last = h.seq;
-    /* reserved[0] carries the layout scale * 1000: the picture is in physical
-     * pixels, the client reads the pointer in logical ones. */
-    if (h.reserved[0] >= 1000 && h.reserved[0] <= 4000) cursor_scale = (float)h.reserved[0] / 1000.0f;
-    cursor_reset(h.w, h.h);
-    cursor_draw(dst, (int)h.x, (int)h.y);
     return 1;
 }
 
-/* ---- frame dumps (tests) ----
- *
- * With XREAL_FB_DUMP set, the picture is written to a BMP now and then. While
- * the keyboard is up it is the only way to see what it drew: the OSD buffer is
- * write-only as far as the rest of the system is concerned.
- */
+/* ---- active flag (tells launcher & xreal_rc_glass we own D-pad & keys) ---- */
+
+#define ACTIVE_FLAG "/tmp/xreal_kbd.active"
+
+static void set_active_flag(int on) {
+    if (!on) {
+        unlink(ACTIVE_FLAG);
+        return;
+    }
+    FILE *f = fopen(ACTIVE_FLAG, "w");
+    if (f) {
+        fprintf(f, "%d\n", (int)getpid());
+        fclose(f);
+    }
+}
+
+/* ---- remote UDP receiver (127.0.0.1:8770, fed by xreal_rc_glass) ---- */
+
+#define RC_LOCAL_PORT 8770
+#define RC_MAGIC      0x58524331u /* "XRC1" */
+
+enum {
+    RC_RIGHT = 0xFF03,
+    RC_LEFT  = 0xFF04,
+    RC_UP    = 0xFF05,
+    RC_DOWN  = 0xFF06,
+};
+
+struct rc_packet {
+    uint32_t magic;
+    uint16_t code;
+    uint16_t value;
+};
+
+static int rc_open(void) {
+    int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (s < 0) return -1;
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(RC_LOCAL_PORT);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(s, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        fprintf(stderr, "xreal-fb: bind 127.0.0.1:%d: %s\n", RC_LOCAL_PORT, strerror(errno));
+        close(s);
+        return -1;
+    }
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+    return s;
+}
+
+/* ---- frame dumps (tests) ---- */
 
 static void write_bmp(const char *path, const uint16_t *pixels, int width, int height) {
-    /* Through a temporary name: a dump that is being taken while somebody pulls
-     * it must not look like a half-drawn screen. */
     char temporary[512];
     snprintf(temporary, sizeof(temporary), "%s.tmp", path);
     FILE *file = fopen(temporary, "wb");
@@ -262,8 +261,6 @@ static uint16_t *osd_pixels_at(struct osd *d, int index) {
     return (uint16_t *)pixels;
 }
 
-/* osd_present advances `current` after sending a frame, so the picture that is
- * on screen is not the one `current` points at — take the busiest buffer. */
 static void *dump_loop(void *arg) {
     struct dumper *dumper = arg;
     while (!dumper->stop) {
@@ -286,15 +283,9 @@ static void *dump_loop(void *arg) {
     return NULL;
 }
 
-/* ---- the keyboard ---- */
+/* ---- OSD blanking ---- */
 
-/* The OSD layer is triple buffered and the panel shows the buffers we are not
- * drawing into. Filling only the current one leaves the other two holding the
- * client's picture, and the screen then blinks between the keyboard and that
- * picture. Presenting a filled frame three times puts the same background in
- * every buffer before the keyboard starts drawing. */
-static void blank_all(struct osd *d) {
-    const uint16_t background = 0x0861; /* the keyboard's own dark grey */
+static void blank_all(struct osd *d, uint16_t background) {
     for (int i = 0; i < d->num_buffers; i++) {
         uint16_t *pixels = osd_pixels(d);
         size_t count = (size_t)OSD_WIDTH * OSD_HEIGHT;
@@ -303,31 +294,28 @@ static void blank_all(struct osd *d) {
     }
 }
 
-/* Declared here because the keyboard starts the logger; defined below. */
-static volatile int logging_keys;
-static void *keylog_loop(void *arg);
+/* ---- keyboard handoff ---- */
 
-/* Draws the shared keyboard over our picture and hands the text back through the
- * answer file. The keyboard owns event0 while it runs (temple buttons, AirMouse)
- * and draws into the same buffer, so nothing else may touch the screen meanwhile:
- * `sink` is reset afterwards to force a full repaint of our own frame. */
-static void run_keyboard(struct osd *d, struct sink *sink, const char *title, const char *initial) {
+static void run_keyboard(struct osd *d, struct sink *sink, int *temple_fd, int *rc_fd,
+                         const char *title, const char *initial) {
     char text[96] = {0};
     if (initial && *initial) snprintf(text, sizeof(text), "%s", initial);
 
-    blank_all(d);
-    int kfd = keys_open();
-    int grabbed = kfd >= 0 ? keys_grab(kfd) : -1;
-    printf("keyboard: kfd=%d grabbed=%d\n", kfd, grabbed);
-
-    const char *keylog = getenv("XREAL_FB_KEYLOG");
-    pthread_t keylogger = 0;
-    if (keylog && *keylog) {
-        logging_keys = 1;
-        pthread_create(&keylogger, NULL, keylog_loop, NULL);
+    /* Release our grab and UDP socket so kbd_run_ex owns them cleanly. */
+    if (*rc_fd >= 0) {
+        close(*rc_fd);
+        *rc_fd = -1;
+    }
+    if (*temple_fd >= 0) {
+        keys_ungrab(*temple_fd);
+        close(*temple_fd);
+        *temple_fd = -1;
     }
 
-    /* A dump of the keyboard while it is open, for tests only. */
+    blank_all(d, 0x0861);
+    int kfd = keys_open();
+    if (kfd >= 0) keys_grab(kfd);
+
     const char *dump_path = getenv("XREAL_FB_DUMP");
     pthread_t dumper = 0;
     struct dumper dumper_state = {.display = d, .path = dump_path, .stop = 0};
@@ -335,10 +323,6 @@ static void run_keyboard(struct osd *d, struct sink *sink, const char *title, co
 
     int ok = kbd_run_ex(d, kfd, title && *title ? title : "TEXT", "OK", text, sizeof(text));
 
-    if (keylogger) {
-        logging_keys = 0;
-        pthread_join(keylogger, NULL);
-    }
     if (dumper) {
         dumper_state.stop = 1;
         pthread_join(dumper, NULL);
@@ -353,42 +337,67 @@ static void run_keyboard(struct osd *d, struct sink *sink, const char *title, co
         fprintf(file, "%s\n", ok ? text : "");
         fclose(file);
     }
+
+    /* Reclaim remote & temple input and force a clean repaint. */
+    set_active_flag(1);
+    *temple_fd = keys_open();
+    if (*temple_fd >= 0) keys_grab(*temple_fd);
+    *rc_fd = rc_open();
+    blank_all(d, 0x0000);
     sink->last = 0;
     sink->shown = 0;
 }
 
-/* ---- key logging (tests) ----
- *
- * evdev copies every event to each reader, so a second descriptor without a grab
- * shows exactly what the keyboard receives. XREAL_FB_KEYLOG=1 turns it on.
- */
-static void *keylog_loop(void *arg) {
-    (void)arg;
-    int fd = keys_open();
-    if (fd < 0) return NULL;
-    struct input_event event;
-    while (logging_keys) {
-        ssize_t got = read(fd, &event, sizeof(event));
-        if (got != (ssize_t)sizeof(event)) {
-            struct timespec nap = {.tv_sec = 0, .tv_nsec = 100 * 1000 * 1000};
-            nanosleep(&nap, NULL);
-            continue;
-        }
-        printf("keylog: code=%d value=%d\n", event.code, event.value);
+/* ---- video playback handoff (xreal_miniplay) ---- */
+
+static void run_player(struct osd *d, struct sink *sink, int *temple_fd, int *rc_fd,
+                       const char *media_path) {
+    if (!media_path || !*media_path) return;
+    printf("xreal-fb: play %s\n", media_path);
+
+    /* Release OSD layer, evdev grab, UDP 8770, and active flag so xreal_miniplay
+     * gets full display + remote seek/pause control. */
+    if (*rc_fd >= 0) {
+        close(*rc_fd);
+        *rc_fd = -1;
     }
-    close(fd);
-    return NULL;
+    if (*temple_fd >= 0) {
+        keys_ungrab(*temple_fd);
+        close(*temple_fd);
+        *temple_fd = -1;
+    }
+    set_active_flag(0);
+    osd_close(d);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        const char *bin = player_bin();
+        execl(bin, "xreal_miniplay", "--hwdecode", media_path, (char *)NULL);
+        fprintf(stderr, "xreal-fb: exec %s failed: %s\n", bin, strerror(errno));
+        _exit(127);
+    } else if (pid > 0) {
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    }
+
+    /* Restore OSD and input for Telegram. */
+    if (osd_open(d, 1) != 0) {
+        fprintf(stderr, "xreal-fb: failed to reopen OSD after player\n");
+    } else {
+        blank_all(d, 0x0000);
+    }
+    set_active_flag(1);
+    *temple_fd = keys_open();
+    if (*temple_fd >= 0) keys_grab(*temple_fd);
+    *rc_fd = rc_open();
+    sink->last = 0;
+    sink->shown = 0;
 }
+
+/* ---- input translation ---- */
 
 static volatile sig_atomic_t running = 1;
 
-/* ---- the double tap ----
- *
- * The keyboard is not opened by focus any more: it costs a redraw loop and a grab
- * on event0, so it appears on a double tap of the right temple button (431) and
- * is gone the moment it is confirmed or cancelled. Detection happens here because
- * this process is the one that can read event0; the client only hears "kb".
- */
 static void send_input(const char *command) {
     const char *path = getenv("XREAL_TG_IN");
     if (!path || !*path) path = "/tmp/xreal-tg.keys";
@@ -405,83 +414,146 @@ static long now_ms(void) {
     return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-/* ---- the two temple buttons ----
- *
- * Only 103 (up) and 108 (down) ever reach this process: 373 and 431 are in the
- * device's key bitmap but the firmware never delivers them here, so the whole
- * navigation is built on two buttons and timing.
- *
- *   tap            move the ring one step (260 ms is held back so that the
- *                  second tap of a double tap does not move it twice)
- *   hold >= 700 ms click where the ring stands
- *   double tap     the keyboard
+/* Timing state for OK long-press, Back vs 2x-Back (Menu), and temple buttons. */
+static long ok_press_at = 0;
+static int ok_long_fired = 0;
+static long back_press_at = 0;
+static long pending_back_at = 0;
+static int back_long_fired = 0;
+
+static int temple_pressed = 0;
+static long temple_press_at = 0;
+static long temple_last_press = 0;
+
+static void handle_rc_event(uint16_t code, uint16_t value) {
+    const char *keylog = getenv("XREAL_FB_KEYLOG");
+    if (keylog && *keylog) {
+        printf("rc: code=0x%x(%u) value=%u\n", code, code, value);
+    }
+    long now = now_ms();
+
+    switch (code) {
+        case RC_UP:
+            if (value == 1 || value == 2) send_input("nav up\n");
+            break;
+        case RC_DOWN:
+            if (value == 1 || value == 2) send_input("nav down\n");
+            break;
+        case RC_LEFT:
+            if (value == 1 || value == 2) send_input("nav left\n");
+            break;
+        case RC_RIGHT:
+            if (value == 1 || value == 2) send_input("nav right\n");
+            break;
+        case KEY_CODE_UP: /* Vol+ on remote */
+            if (value == 1 || value == 2) send_input("nav up\n");
+            break;
+        case KEY_CODE_DOWN: /* Vol- on remote */
+            if (value == 1 || value == 2) send_input("nav down\n");
+            break;
+        case KEY_CODE_MODE: /* OK / Enter / Play / Pause */
+            if (value == 1) {
+                ok_press_at = now;
+                ok_long_fired = 0;
+            } else if (value == 0) {
+                if (ok_press_at != 0 && !ok_long_fired) {
+                    send_input("nav ok\n");
+                }
+                ok_press_at = 0;
+                ok_long_fired = 0;
+            }
+            break;
+        case KEY_CODE_ALT: /* Back / Esc, or 2x tap = Menu */
+            if (value == 1) {
+                if (pending_back_at != 0 && now <= pending_back_at) {
+                    /* Second tap within window -> Menu! */
+                    pending_back_at = 0;
+                    back_press_at = 0;
+                    back_long_fired = 1;
+                    send_input("nav menu\n");
+                } else {
+                    back_press_at = now;
+                    back_long_fired = 0;
+                }
+            } else if (value == 0) {
+                if (back_press_at != 0 && !back_long_fired) {
+                    pending_back_at = now + 220;
+                }
+                back_press_at = 0;
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+static void poll_rc(int rc_fd) {
+    if (rc_fd < 0) return;
+    struct rc_packet pkt;
+    while (recv(rc_fd, &pkt, sizeof(pkt), 0) == (ssize_t)sizeof(pkt)) {
+        if (ntohl(pkt.magic) != RC_MAGIC) continue;
+        handle_rc_event(ntohs(pkt.code), ntohs(pkt.value));
+    }
+}
+
+/* Physical temple buttons on /dev/input/event0 (fallback when no BT remote is used):
+ *   short tap + / -   -> nav up / nav down
+ *   hold - >= 550 ms  -> nav ok
+ *   hold + >= 550 ms  -> nav back
+ *   double tap        -> kb (on-screen keyboard)
  */
-static int pressed_code;
-static long press_at;
-static int pending_dir;
-static long pending_at;
-static long last_press;
-
-static void send_pointer(const char *what) {
-    char line[64];
-    snprintf(line, sizeof(line), "%s %d %d\n", what, (int)(cursor_x / cursor_scale),
-             (int)(cursor_y / cursor_scale));
-    send_input(line);
-}
-
-static void pointer_step(int direction) {
-    int step = (int)(60.0f * cursor_scale);
-    cursor_y += direction * step;
-    if (cursor_y < 20) cursor_y = 20;
-    if (cursor_y > OSD_HEIGHT - 20) cursor_y = OSD_HEIGHT - 20;
-    send_pointer("move");
-}
-
-static void watch_temple(int fd, long *last_tap) {
+static void poll_temple(int fd) {
+    if (fd < 0) return;
     struct input_event event;
     const char *keylog = getenv("XREAL_FB_KEYLOG");
-    while (fd >= 0 && read(fd, &event, sizeof(event)) == (ssize_t)sizeof(event)) {
-        if (keylog && *keylog && event.type == EV_KEY) {
-            printf("temple: code=%d value=%d\n", event.code, event.value);
-            fflush(stdout);
-        }
+    while (read(fd, &event, sizeof(event)) == (ssize_t)sizeof(event)) {
         if (event.type != EV_KEY) continue;
+        if (keylog && *keylog) {
+            printf("temple: code=%d value=%d\n", event.code, event.value);
+        }
+        if (event.code == KEY_CODE_MODE || event.code == KEY_CODE_ALT) {
+            handle_rc_event(event.code, (uint16_t)event.value);
+            continue;
+        }
         long now = now_ms();
         if (event.value == 1) {
-            if (last_press != 0 && now - last_press <= 500) {
-                /* the second half of a double tap: the keyboard, and the step that
-                 * the first tap armed is cancelled */
-                last_press = 0;
-                *last_tap = 0;
-                pending_at = 0;
-                pending_dir = 0;
-                pressed_code = 0;
+            if (temple_last_press != 0 && now - temple_last_press <= 350) {
+                temple_last_press = 0;
+                temple_pressed = 0;
                 send_input("kb\n");
             } else {
-                last_press = now;
-                *last_tap = now;
-                pressed_code = event.code;
-                press_at = now;
+                temple_last_press = now;
+                temple_pressed = event.code;
+                temple_press_at = now;
             }
-        } else if (event.value == 0 && pressed_code == event.code) {
-            long held = now - press_at;
-            if (held >= 700) {
-                send_pointer("click");
+        } else if (event.value == 0 && temple_pressed == event.code) {
+            long held = now - temple_press_at;
+            if (held >= 550) {
+                if (event.code == KEY_CODE_DOWN) send_input("nav ok\n");
+                else if (event.code == KEY_CODE_UP) send_input("nav back\n");
             } else {
-                pending_dir = (event.code == 103) ? -1 : (event.code == 108) ? 1 : 0;
-                pending_at = pending_dir ? now + 260 : 0;
+                if (event.code == KEY_CODE_UP) send_input("nav up\n");
+                else if (event.code == KEY_CODE_DOWN) send_input("nav down\n");
             }
-            pressed_code = 0;
+            temple_pressed = 0;
         }
     }
 }
 
-/* Runs between reads: the delayed step, once it is clear no second tap came. */
-static void watch_temple_tick(void) {
-    if (pending_at != 0 && now_ms() >= pending_at) {
-        if (pending_dir) pointer_step(pending_dir);
-        pending_at = 0;
-        pending_dir = 0;
+static void input_tick(void) {
+    long now = now_ms();
+    if (ok_press_at != 0 && !ok_long_fired && now - ok_press_at >= 550) {
+        ok_long_fired = 1;
+        send_input("nav ok_long\n");
+    }
+    if (back_press_at != 0 && !back_long_fired && now - back_press_at >= 650) {
+        back_long_fired = 1;
+        pending_back_at = 0;
+        send_input("nav menu\n");
+    }
+    if (pending_back_at != 0 && now >= pending_back_at) {
+        pending_back_at = 0;
+        send_input("nav back\n");
     }
 }
 
@@ -492,9 +564,8 @@ static void on_signal(int signal_number) {
 
 static int ctl_open(void) {
     const char *path = ctl_path();
-    /* O_RDWR: a FIFO opened read-only reports EOF as soon as the writer leaves. */
     int fd = open(path, O_RDWR | O_NONBLOCK);
-    if (fd < 0 && errno == ENOENT && mkfifo(path, 0o600) == 0) {
+    if (fd < 0 && errno == ENOENT && mkfifo(path, 0600) == 0) {
         fd = open(path, O_RDWR | O_NONBLOCK);
     }
     return fd;
@@ -503,7 +574,6 @@ static int ctl_open(void) {
 int main(void) {
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
-    /* A crash or a kill must not swallow the diagnostics the vendor stack prints. */
     setvbuf(stdout, NULL, _IONBF, 0);
 
     struct osd display;
@@ -511,9 +581,11 @@ int main(void) {
         fprintf(stderr, "xreal-fb: cannot open the OSD layer\n");
         return 1;
     }
+    blank_all(&display, 0x0000);
     printf("xreal-fb: ready %dx%d RGB565, buffers=%d\n", display.width, display.height,
            display.num_buffers);
-    fflush(stdout);
+
+    set_active_flag(1);
 
     struct sink sink;
     memset(&sink, 0, sizeof(sink));
@@ -521,20 +593,22 @@ int main(void) {
     sink_open(&sink);
 
     int ctl = ctl_open();
-    if (ctl < 0) fprintf(stderr, "xreal-fb: no control channel, keyboard disabled\n");
+    if (ctl < 0) fprintf(stderr, "xreal-fb: no control channel\n");
 
-    /* Read-only and without a grab: the launcher keeps working, and a double tap
-     * on the right temple button asks the client for the keyboard. */
     int temple = keys_open();
-    long last_tap = 0;
-    printf("temple: fd=%d\n", temple);
-    char ctl_buf[256];
+    if (temple >= 0) keys_grab(temple);
+    int rc_fd = rc_open();
+    printf("xreal-fb: temple=%d rc_udp=%d\n", temple, rc_fd);
+
+    char ctl_buf[1024];
     size_t ctl_used = 0;
 
     struct timespec tick = {.tv_sec = 0, .tv_nsec = 8 * 1000 * 1000};
     while (running) {
-        watch_temple(temple, &last_tap);
-        watch_temple_tick();
+        poll_rc(rc_fd);
+        poll_temple(temple);
+        input_tick();
+
         if (ctl >= 0) {
             ssize_t got = read(ctl, ctl_buf + ctl_used, sizeof(ctl_buf) - 1 - ctl_used);
             if (got > 0) {
@@ -548,7 +622,11 @@ int main(void) {
                     } else if (strncmp(line, "keyboard", 8) == 0) {
                         const char *title = line + 8;
                         while (*title == ' ') title++;
-                        run_keyboard(&display, &sink, title, "");
+                        run_keyboard(&display, &sink, &temple, &rc_fd, title, "");
+                    } else if (strncmp(line, "play ", 5) == 0) {
+                        const char *media = line + 5;
+                        while (*media == ' ') media++;
+                        run_player(&display, &sink, &temple, &rc_fd, media);
                     }
                 }
                 size_t left = (size_t)(ctl_buf + ctl_used - line);
@@ -565,16 +643,20 @@ int main(void) {
                 break;
             }
         } else if (sink.fd < 0) {
-            /* The client is not up yet (or restarted): wait for its file. */
             nanosleep(&tick, NULL);
         }
         nanosleep(&tick, NULL);
     }
 
+    set_active_flag(0);
+    if (temple >= 0) {
+        keys_ungrab(temple);
+        close(temple);
+    }
+    if (rc_fd >= 0) close(rc_fd);
     osd_close(&display);
     if (sink.map) munmap(sink.map, sink.size);
     if (sink.fd >= 0) close(sink.fd);
     if (ctl >= 0) close(ctl);
-    if (temple >= 0) close(temple);
     return 0;
 }

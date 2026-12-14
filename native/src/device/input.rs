@@ -92,6 +92,13 @@ fn dispatch(line: &str) {
         None => (line, ""),
     };
     match command {
+        "nav" => {
+            if let Some(action) = super::nav::Action::parse(rest) {
+                let _ = slint::invoke_from_event_loop(move || {
+                    super::nav::handle(action);
+                });
+            }
+        }
         "key" => {
             if let Some(text) = rest.chars().next() {
                 let text = slint::SharedString::from(text.to_string());

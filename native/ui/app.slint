@@ -502,10 +502,14 @@ component Badge inherits Rectangle {
 
 component DialogRow inherits Rectangle {
     in property <DialogItem> item;
+    in property <bool> focused;
     callback clicked();
     callback context(length, length);
     height: max(66px, 66px * Theme.scale);
-    background: root.item.active ? Theme.active : touch.has-hover ? Theme.hover : transparent;
+    background: root.focused ? #2b5278 : root.item.active ? Theme.active : touch.has-hover ? Theme.hover : transparent;
+    border-width: root.focused ? 2px : 0px;
+    border-color: root.focused ? Theme.accent : transparent;
+    border-radius: root.focused ? 8px : 0px;
     touch := TouchArea {
         clicked => {
             root.clicked();
@@ -2477,9 +2481,13 @@ component LoginCard inherits Rectangle {
 
 component DrawerItem inherits Rectangle {
     in property <string> text;
+    in property <bool> focused;
     callback clicked();
     height: max(44px, 44px * Theme.scale);
-    background: touch.has-hover ? Theme.hover : transparent;
+    background: root.focused ? Theme.active : touch.has-hover ? Theme.hover : transparent;
+    border-width: root.focused ? 2px : 0px;
+    border-color: root.focused ? Theme.accent : transparent;
+    border-radius: root.focused ? 6px : 0px;
     touch := TouchArea {
         clicked => {
             root.clicked();
@@ -3441,6 +3449,13 @@ export component AppWindow inherits Window {
     // XREAL: a narrow window (the glasses) shows one pane at a time: the chat
     // list gives way to the open chat and its header grows a back arrow.
     in property <bool> narrow;
+    // XREAL: glasses mode (OLED high contrast, remote focus rings, hint bar).
+    in-out property <bool> device-mode;
+    in-out property <int> focus-chat-idx: -1;
+    in-out property <int> focus-msg-idx: -1;
+    in-out property <int> focus-menu-idx: 0;
+    in-out property <int> focus-drawer-idx: 0;
+    in-out property <string> device-hint;
     in property <string> chat-title;
     in property <string> chat-initial;
     in property <color> chat-color;
@@ -3638,6 +3653,31 @@ export component AppWindow inherits Window {
     }
     public function scroll-dialogs-top() {
         dialog-list.content-y = 0;
+    }
+    // XREAL: keep the remote-focused chat row comfortably visible.
+    public function scroll-dialog-into-view(idx: int) {
+        let row-h = max(66px, 66px * Theme.scale);
+        let top = idx * row-h;
+        let bot = top + row-h;
+        let vis-top = -dialog-list.content-y;
+        let vis-bot = vis-top + dialog-list.visible-height;
+        let lowest = min(0px, dialog-list.visible-height - dialog-list.content-height);
+        if (top < vis-top) {
+            dialog-list.content-y = max(lowest, min(0px, -top));
+        } else if (bot > vis-bot) {
+            dialog-list.content-y = max(lowest, min(0px, -(bot - dialog-list.visible-height)));
+        }
+    }
+    // XREAL: center a remote-focused message smoothly without clearing its focus ring.
+    public function focus-message-row(row: int, id: int) {
+        root.settle-frames = 0;
+        root.wheel-pending = 0px;
+        root.stick-bottom = false;
+        root.jump-row = row;
+        root.jump-id = id;
+        root.jump-seen = false;
+        root.jump-calm = 0;
+        root.jump-frames = 45;
     }
     public function focus-composer() {
         composer.focus();
@@ -4032,12 +4072,15 @@ export component AppWindow inherits Window {
 
     HorizontalLayout {
         visible: root.stage == "ready";
+        height: root.device-mode ? parent.height - 28px : parent.height;
 
         // ---- Left pane: search and chats
         Rectangle {
-            // XREAL: in narrow mode the list is replaced by the open chat, so
-            // 340 px are not eaten out of a 720 px window.
-            width: root.narrow && root.chat-open ? 0px : 340px;
+            // XREAL: in narrow mode, show full-width chat list when no chat is open,
+            // and collapse it to 0px when a chat is open.
+            horizontal-stretch: root.narrow && !root.chat-open ? 1 : 0;
+            min-width: root.narrow ? 0px : 340px;
+            max-width: root.narrow ? (root.chat-open ? 0px : 10000px) : 340px;
             visible: !(root.narrow && root.chat-open);
             background: Theme.raised;
             VerticalLayout {
@@ -4182,6 +4225,7 @@ export component AppWindow inherits Window {
                     height: parent.height;
                     for item[index] in root.dialogs: DialogRow {
                         item: item;
+                        focused: root.device-mode && !root.chat-open && index == root.focus-chat-idx;
                         init => {
                             if (!item.has-photo) {
                                 root.want-avatar(index);
@@ -4222,6 +4266,7 @@ export component AppWindow inherits Window {
                     }
                     for item[index] in root.dialogs: DialogRow {
                         item: item;
+                        focused: root.device-mode && !root.chat-open && index == root.focus-chat-idx;
                         init => {
                             if (!item.has-photo) {
                                 root.want-avatar(index);
@@ -4293,23 +4338,25 @@ export component AppWindow inherits Window {
         }
 
         Rectangle {
-            width: 1px;
-            visible: !(root.narrow && root.chat-open);
+            width: root.narrow ? 0px : 1px;
+            visible: !root.narrow;
             background: Theme.border;
         }
 
         // ---- Right pane: the open chat
         Rectangle {
-            horizontal-stretch: 1;
+            horizontal-stretch: root.narrow && !root.chat-open ? 0 : 1;
+            min-width: 0px;
+            max-width: root.narrow && !root.chat-open ? 0px : 10000px;
+            visible: !(root.narrow && !root.chat-open);
             // Whatever the chat holds, it never pushes the window wider than
             // it is (that shoved the chat list off the left edge).
-            min-width: 0px;
-            background: @linear-gradient(180deg, Theme.chat-top 0%, Theme.chat-bottom 100%);
+            background: root.device-mode ? #080d14 : @linear-gradient(180deg, Theme.chat-top 0%, Theme.chat-bottom 100%);
             clip: true;
             // No radial glows as in the WebView's --chat-bg: the software
             // renderer computes gradients per pixel on every frame, and the two
             // glows alone pushed a scrolling frame from under 16 ms to ~20 ms.
-            Image {
+            if !root.device-mode: Image {
                 width: parent.width;
                 height: parent.height;
                 source: @image-url("pattern.svg");
@@ -4939,7 +4986,10 @@ export component AppWindow inherits Window {
                         for m[index] in root.messages: rowbox := Rectangle {
                             height: row.preferred-height;
                             // A picked row is tinted across the whole width, as in Telegram.
-                            background: m.selected ? #2b527866 : root.highlight-id == m.id ? #5ea5e84d : transparent;
+                            background: m.selected ? #2b527866 : (root.device-mode && index == root.focus-msg-idx) ? #2b527848 : root.highlight-id == m.id ? #5ea5e84d : transparent;
+                            border-width: (root.device-mode && index == root.focus-msg-idx) ? 2px : 0px;
+                            border-color: (root.device-mode && index == root.focus-msg-idx) ? Theme.accent : transparent;
+                            border-radius: (root.device-mode && index == root.focus-msg-idx) ? 10px : 0px;
                             // The message jumped to: centre it once it exists
                             // (the first aim is only an estimate).
                             Timer {
@@ -5739,6 +5789,7 @@ export component AppWindow inherits Window {
 
             DrawerItem {
                 text: @tr("Saved Messages");
+                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 0;
                 clicked => {
                     root.drawer-open = false;
                     root.open-saved();
@@ -5747,6 +5798,7 @@ export component AppWindow inherits Window {
 
             DrawerItem {
                 text: @tr("Contacts");
+                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 1;
                 clicked => {
                     root.drawer-open = false;
                     root.open-contacts();
@@ -5755,6 +5807,7 @@ export component AppWindow inherits Window {
 
             DrawerItem {
                 text: @tr("Archive");
+                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 2;
                 clicked => {
                     root.drawer-open = false;
                     root.toggle-archive();
@@ -5763,6 +5816,7 @@ export component AppWindow inherits Window {
 
             DrawerItem {
                 text: @tr("Refresh chats");
+                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 3;
                 clicked => {
                     root.drawer-open = false;
                     root.reload-dialogs();
@@ -5771,6 +5825,7 @@ export component AppWindow inherits Window {
 
             DrawerItem {
                 text: @tr("Free up memory");
+                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 4;
                 clicked => {
                     root.drawer-open = false;
                     root.open-saver();
@@ -5779,6 +5834,7 @@ export component AppWindow inherits Window {
 
             DrawerItem {
                 text: @tr("Settings");
+                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 5;
                 clicked => {
                     root.drawer-open = false;
                     root.open-settings();
@@ -6775,7 +6831,7 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            for entry in root.menu-items: Rectangle {
+            for entry[idx] in root.menu-items: Rectangle {
                 height: entry.id == "-" ? 9px : max(34px, 34px * Theme.scale);
                 if entry.id == "-": Rectangle {
                     y: 4px;
@@ -6784,7 +6840,9 @@ export component AppWindow inherits Window {
                 }
                 if entry.id != "-": Rectangle {
                     border-radius: 6px;
-                    background: item-touch.has-hover ? Theme.hover : transparent;
+                    background: (root.device-mode && idx == root.focus-menu-idx) ? Theme.active : item-touch.has-hover ? Theme.hover : transparent;
+                    border-width: (root.device-mode && idx == root.focus-menu-idx) ? 2px : 0px;
+                    border-color: (root.device-mode && idx == root.focus-menu-idx) ? Theme.accent : transparent;
                     item-touch := TouchArea {
                         clicked => {
                             root.menu-open = false;
@@ -6821,6 +6879,32 @@ export component AppWindow inherits Window {
                     }
                 }
             }
+        }
+    }
+
+    // XREAL: compact bottom remote-control hint bar.
+    if root.device-mode && root.device-hint != "": Rectangle {
+        x: 0;
+        y: root.height - 28px;
+        width: root.width;
+        height: 28px;
+        background: #060a10;
+        Rectangle {
+            y: 0;
+            height: 1px;
+            background: Theme.border;
+        }
+        Text {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            text: root.device-hint;
+            color: #a9c4e0;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            overflow: elide;
         }
     }
 
