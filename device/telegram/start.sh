@@ -22,6 +22,7 @@ export XREAL_TG_FB=${XREAL_TG_FB:-/tmp/xreal-tg.fb}
 export XREAL_TG_IN=${XREAL_TG_IN:-/tmp/xreal-tg.keys}
 export XREAL_FB_CTL=${XREAL_FB_CTL:-/tmp/xreal-fb.ctl}
 export XREAL_KB_ANSWER=${XREAL_KB_ANSWER:-/tmp/xreal-tg.kb}
+export XREAL_PLAYER_BIN=${XREAL_PLAYER_BIN:-$DIR/play.sh}
 export XREAL_FB_KEYLOG=${XREAL_FB_KEYLOG:-0}
 
 mkdir -p "$OXIGRAM_HOME"
