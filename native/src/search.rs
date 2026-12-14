@@ -321,8 +321,21 @@ pub(crate) fn goto_message(peer: i64, id: i32, generation: u64) {
 /// Loads the page that holds `target` with some newer messages after it, and
 /// shows it there. `history_loading` is already set.
 pub fn load_window(peer: i64, target: i32, generation: u64) {
+    load_window_with(peer, target, generation, move |m| m.id == target);
+}
+
+/// Loads the page around the first unread message (`id > read_inbox`) and
+/// jumps to it. `history_loading` is already set.
+pub fn load_unread_window(peer: i64, read_inbox: i32, generation: u64) {
+    load_window_with(peer, read_inbox.saturating_add(1), generation, move |m| m.id > read_inbox);
+}
+
+fn load_window_with<F>(peer: i64, anchor: i32, generation: u64, pred: F)
+where
+    F: Fn(&MessageRow) -> bool + Send + 'static,
+{
     run(
-        async move { chats::history(tg(), peer, Some(target.saturating_add(NEWER_AHEAD)), WINDOW).await },
+        async move { chats::history(tg(), peer, Some(anchor.saturating_add(NEWER_AHEAD)), WINDOW).await },
         move |page| {
             with_app(|app| {
                 if app.generation != generation {
@@ -339,15 +352,20 @@ pub fn load_window(peer: i64, target: i32, generation: u64) {
                         app.messages = rows;
                         let items = (0..app.messages.len()).map(|i| app.item(i)).collect::<Vec<_>>();
                         app.message_model.set_vec(items);
-                        app.search.detached = true;
+                        let at_end = app.dialog(peer).is_some_and(|d| {
+                            d.last_id > 0 && app.messages.last().is_some_and(|m| m.id >= d.last_id)
+                        });
+                        app.search.detached = !at_end;
                         if let Some(ui) = app.ui.upgrade() {
-                            ui.set_detached(true);
+                            ui.set_detached(!at_end);
                         }
-                        if let Some(index) = app.messages.iter().position(|m| m.id == target) {
+                        if let Some(index) = app.messages.iter().position(pred) {
                             let head = app.album(index).start;
                             if let Some(ui) = app.ui.upgrade() {
                                 ui.invoke_jump_to(head as i32, app.messages[head].id);
                             }
+                        } else if let Some(ui) = app.ui.upgrade() {
+                            ui.invoke_scroll_to_bottom();
                         }
                     }
                     Err(err) => app.chat_error(&err),
@@ -473,6 +491,7 @@ fn stranger_row(id: i64, kind: &str, title: &str, photo_id: Option<String>) -> D
         archived: false,
         photo_id,
         read_outbox: 0,
+        read_inbox: 0,
         unread_reactions: 0,
         muted: false,
         contact: false,

@@ -406,6 +406,64 @@ pub async fn discussion(tg: &Telegram, peer_id: i64, message_id: i32) -> Result<
     Ok((dialog_id(PeerId::from(raw.peer_id)), raw.id))
 }
 
+/// One page of comments under a channel post (`thread_id` in the discussion
+/// group `peer_id`), newest first. On the first page (`before_id == None`)
+/// the post itself is included at the top of the thread.
+pub async fn replies(
+    tg: &Telegram,
+    peer_id: i64,
+    thread_id: i32,
+    before_id: Option<i32>,
+    limit: usize,
+) -> Result<Vec<MessageRow>, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let limit = limit.clamp(1, MAX_HISTORY_PAGE);
+    let res = handles
+        .client
+        .invoke(&tl::functions::messages::GetReplies {
+            peer: peer.into(),
+            msg_id: thread_id,
+            offset_id: before_id.unwrap_or(0),
+            offset_date: 0,
+            add_offset: 0,
+            limit: limit as i32,
+            max_id: 0,
+            min_id: 0,
+            hash: 0,
+        })
+        .await?;
+    let raw_messages = match res {
+        tl::enums::messages::Messages::Messages(m) => m.messages,
+        tl::enums::messages::Messages::Slice(m) => m.messages,
+        tl::enums::messages::Messages::ChannelMessages(m) => m.messages,
+        tl::enums::messages::Messages::NotModified(_) => Vec::new(),
+    };
+    let mut ids: Vec<i32> = raw_messages
+        .into_iter()
+        .filter_map(|m| match m {
+            tl::enums::Message::Message(raw) => Some(raw.id),
+            tl::enums::Message::Service(raw) => Some(raw.id),
+            tl::enums::Message::Empty(_) => None,
+        })
+        .collect();
+    if before_id.is_none() && !ids.contains(&thread_id) {
+        ids.push(thread_id);
+    }
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let fetched = handles.client.get_messages_by_id(peer, &ids).await?;
+    let mut rows: Vec<MessageRow> = fetched
+        .into_iter()
+        .flatten()
+        .map(|message| message_row(&message, peer_id))
+        .collect();
+    // Newest first (highest id first), matching `history`.
+    rows.sort_by(|a, b| b.id.cmp(&a.id));
+    Ok(rows)
+}
+
 /// Videos and audio kept for replay; beyond this the oldest go first.
 const FILE_CACHE_LIMIT: u64 = 500 * 1024 * 1024;
 /// Deletes the least recently written files in `dir` until it holds at most
@@ -637,6 +695,8 @@ pub struct PeerInfo {
     pub muted: bool,
     /// Shared media, files and links in the chat, non-zero counts only.
     pub media: Vec<MediaCount>,
+    /// Recent participants in a group/supergroup (display name, optional @username).
+    pub participants: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -665,6 +725,32 @@ fn is_muted(settings: &tl::enums::PeerNotifySettings) -> bool {
     settings.mute_until.is_some_and(|until| i64::from(until) > now)
 }
 
+fn format_participants(users: &[tl::enums::User]) -> Vec<String> {
+    users
+        .iter()
+        .filter_map(|u| match u {
+            tl::enums::User::User(user) if !user.deleted => {
+                let first = user.first_name.as_deref().unwrap_or("");
+                let last = user.last_name.as_deref().unwrap_or("");
+                let name = match (first.is_empty(), last.is_empty()) {
+                    (false, false) => format!("{first} {last}"),
+                    (false, true) => first.to_owned(),
+                    (true, false) => last.to_owned(),
+                    (true, true) => user.username.clone().unwrap_or_default(),
+                };
+                if name.is_empty() {
+                    return None;
+                }
+                match user.username.as_deref().filter(|u| !u.is_empty()) {
+                    Some(handle) => Some(format!("{name} (@{handle})")),
+                    None => Some(name),
+                }
+            }
+            _ => None,
+        })
+        .take(50)
+        .collect()
+}
 fn invite_link(invite: Option<tl::enums::ExportedChatInvite>) -> Option<String> {
     match invite? {
         tl::enums::ExportedChatInvite::ChatInviteExported(invite) => Some(invite.link),
@@ -692,6 +778,7 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
 
     use tl::enums::ChatFull;
     let mut extra = Extra::default();
+    let mut participants = Vec::new();
     let (about, members) = match peer_ref.id.kind() {
         PeerKind::User => {
             let request = tl::functions::users::GetFullUser {
@@ -712,6 +799,20 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
                 chat_id: peer_ref.id.bare_id().unwrap_or_default(),
             };
             let tl::enums::messages::ChatFull::Full(full) = handles.client.invoke(&request).await?;
+            if summary.kind == "group" {
+                let req = tl::functions::channels::GetParticipants {
+                    channel: (&peer_ref).into(),
+                    filter: tl::enums::ChannelParticipantsFilter::ChannelParticipantsRecent,
+                    offset: 0,
+                    limit: 50,
+                    hash: 0,
+                };
+                if let Ok(tl::enums::channels::ChannelParticipants::Participants(list)) =
+                    handles.client.invoke(&req).await
+                {
+                    participants = format_participants(&list.users);
+                }
+            }
             match full.full_chat {
                 ChatFull::Full(chat) => {
                     extra.muted = is_muted(&chat.notify_settings);
@@ -733,6 +834,20 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
                 channel: (&peer_ref).into(),
             };
             let tl::enums::messages::ChatFull::Full(full) = handles.client.invoke(&request).await?;
+            if summary.kind == "group" {
+                let req = tl::functions::channels::GetParticipants {
+                    channel: (&peer_ref).into(),
+                    filter: tl::enums::ChannelParticipantsFilter::ChannelParticipantsRecent,
+                    offset: 0,
+                    limit: 50,
+                    hash: 0,
+                };
+                if let Ok(tl::enums::channels::ChannelParticipants::Participants(list)) =
+                    handles.client.invoke(&req).await
+                {
+                    participants = format_participants(&list.users);
+                }
+            }
             match full.full_chat {
                 ChatFull::ChannelFull(channel) => {
                     extra.muted = is_muted(&channel.notify_settings);
@@ -782,6 +897,7 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
         invite_link: extra.invite_link,
         muted: extra.muted,
         media,
+        participants,
     })
 }
 
@@ -884,16 +1000,17 @@ pub fn peer_summary(peer: Option<&Peer>) -> PeerSummary {
 }
 
 fn dialog_row(dialog: &Dialog) -> DialogRow {
-    let (unread, pinned, archived, read_outbox, unread_reactions, muted) = match &dialog.raw {
+    let (unread, pinned, archived, read_outbox, read_inbox, unread_reactions, muted) = match &dialog.raw {
         tl::enums::Dialog::Dialog(raw) => (
             raw.unread_count,
             raw.pinned,
             raw.folder_id == Some(ARCHIVE_FOLDER),
             raw.read_outbox_max_id,
+            raw.read_inbox_max_id,
             raw.unread_reactions_count,
             is_muted(&raw.notify_settings),
         ),
-        _ => (0, false, false, 0, 0, false),
+        _ => (0, false, false, 0, 0, 0, false),
     };
     let (contact, bot) = match dialog.peer() {
         Peer::User(user) => match &user.raw {
@@ -927,6 +1044,7 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         archived,
         photo_id: summary.photo_id,
         read_outbox,
+        read_inbox,
         unread_reactions,
         muted,
         contact,

@@ -1,7 +1,7 @@
 # Maintainer: Timon2306 <https://github.com/Timon2306>
 pkgname=oxigram-bin
 _pkgname=oxigram
-pkgver=0.3.2
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="Native Telegram desktop client in Rust that runs in a few MB of RAM (prebuilt)"
 arch=('x86_64')
@@ -15,7 +15,7 @@ provides=("$_pkgname")
 conflicts=("$_pkgname")
 source=("$_pkgname-$pkgver.deb::$url/releases/download/v$pkgver/oxigram-linux-x64-oxigram-native_${pkgver}_amd64.deb"
         "LICENSE-$pkgver::https://raw.githubusercontent.com/Timon2306/oxigram/v$pkgver/LICENSE")
-sha256sums=('d6bbeb0c0e8f73a309db066bb8699634470469f273673837cc072cac1e8c1c95'
+sha256sums=('f086b0a39bde11c64de1a2cd15f74947a010142af4d2c8abc7ca7f53ee6a39c8'
             'SKIP')
 
 package() {

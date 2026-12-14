@@ -122,6 +122,9 @@ struct App {
     avatar_order: VecDeque<i64>,
     avatar_pending: HashSet<i64>,
     chat: Option<i64>,
+    /// When viewing a channel post's comments, the thread root message ID in
+    /// `chat` (the discussion group); `None` for normal chats.
+    thread: Option<i32>,
     /// The open chat's messages, oldest first, one per row of `message_model`.
     messages: Vec<MessageRow>,
     message_model: Rc<VecModel<MessageItem>>,
@@ -167,6 +170,9 @@ struct App {
     revealed_spoilers: HashSet<i32>,
     /// Visited chats for Mouse 4 / Mouse 5 back/forward navigation.
     nav_history: ChatHistory,
+    online: bool,
+    last_sync: std::time::Instant,
+    was_focused: bool,
 }
 
 #[derive(Default)]
@@ -329,6 +335,7 @@ fn main() {
             avatar_order: VecDeque::new(),
             avatar_pending: HashSet::new(),
             chat: None,
+            thread: None,
             messages: Vec::new(),
             message_model,
             history_done: false,
@@ -355,6 +362,9 @@ fn main() {
             revealed_spoilers: HashSet::new(),
             nav_history: ChatHistory::default(),
             dialogs_epoch: 0,
+            online: true,
+            last_sync: std::time::Instant::now(),
+            was_focused: true,
         })
     });
     let bench = std::env::var_os("OXIGRAM_BENCH").is_some();
@@ -487,6 +497,27 @@ fn main() {
             ui.set_window_title(
                 format!("Oxigram{count} — {}", tr!("{} MB of RAM", info.bytes / (1024 * 1024))).into(),
             );
+        }
+        if ui.get_stage() == "ready" {
+            let focused = notify::is_focused();
+            let should_sync = with_app(|app| {
+                let regained = focused && !app.was_focused;
+                app.was_focused = focused;
+                let elapsed = app.last_sync.elapsed();
+                if !app.dialogs_loading
+                    && app.online
+                    && ((regained && elapsed >= Duration::from_secs(60)) || elapsed >= Duration::from_secs(600))
+                {
+                    app.last_sync = std::time::Instant::now();
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+            if should_sync {
+                sync_after_idle();
+            }
         }
     });
 
@@ -765,31 +796,75 @@ fn load_dialogs() {
             app.dialogs_loading = true;
         });
         run(async { chats::load_dialogs(tg(), true).await }, move |page| {
-            with_app(|app| {
-                if app.dialogs_epoch != epoch {
-                    return;
-                }
-                app.dialogs_loading = false;
-                match page {
-                    Ok(page) => {
-                        app.dialogs_done = page.done;
-                        // Fresh rows replace their cached copies; cached chats
-                        // further down stay until their page arrives.
-                        let fresh: HashSet<i64> = page.dialogs.iter().map(|d| d.id).collect();
-                        app.dialogs.retain(|d| !fresh.contains(&d.id));
-                        let mut rows = page.dialogs;
-                        rows.append(&mut app.dialogs);
-                        app.dialogs = rows;
-                        app.sort_dialogs();
-                        app.refresh_dialogs();
-                    }
-                    Err(err) => app.chat_error(&err),
-                }
-            });
+            merge_first_dialog_page(epoch, page);
             prefetch_top();
             more_dialogs();
         });
     });
+}
+
+fn merge_first_dialog_page(epoch: u64, page: Result<chats::DialogPage, oxigram_core::error::UiError>) {
+    with_app(|app| {
+        if app.dialogs_epoch != epoch {
+            return;
+        }
+        app.dialogs_loading = false;
+        match page {
+            Ok(page) => {
+                app.dialogs_done = page.done;
+                // Fresh rows replace their cached copies; cached chats
+                // further down stay until their page arrives.
+                let fresh: HashSet<i64> = page.dialogs.iter().map(|d| d.id).collect();
+                app.dialogs.retain(|d| !fresh.contains(&d.id));
+                let mut rows = page.dialogs;
+                rows.append(&mut app.dialogs);
+                app.dialogs = rows;
+                app.sort_dialogs();
+                app.refresh_dialogs();
+            }
+            Err(err) => app.chat_error(&err),
+        }
+    });
+}
+
+/// Refreshes the first page of dialogs and the open chat after a reconnect or
+/// long idle period so channel posts missed while away appear without restart.
+fn sync_after_idle() {
+    let Some((epoch, open_chat)) = with_app(|app| {
+        if app.dialogs_loading {
+            return None;
+        }
+        app.dialogs_loading = true;
+        app.last_sync = std::time::Instant::now();
+        let open = app
+            .chat
+            .filter(|_| !app.search.detached && !app.history_loading)
+            .map(|peer| (peer, app.generation));
+        Some((app.dialogs_epoch, open))
+    })
+    .flatten() else {
+        return;
+    };
+    run(async { chats::load_dialogs(tg(), true).await }, move |page| {
+        merge_first_dialog_page(epoch, page);
+    });
+    if let Some((peer, generation)) = open_chat {
+        run(async move { chats::history(tg(), peer, None, HISTORY_PAGE).await }, move |fresh| {
+            let Ok(mut rows) = fresh else { return };
+            with_app(|app| {
+                if app.chat != Some(peer) || app.generation != generation || app.search.detached {
+                    return;
+                }
+                rows.reverse();
+                let last_id = app.messages.last().map(|m| m.id).unwrap_or(0);
+                for row in rows {
+                    if row.id > last_id {
+                        app.add_message(row);
+                    }
+                }
+            });
+        });
+    }
 }
 
 /// Fills the SQLite cache with the first page of the top chats, one after
@@ -953,15 +1028,80 @@ fn open_chat(peer: i64) {
 }
 
 /// Opens a chat; with `target`, around that message instead of at the end.
-/// "12 comments" under a channel post: the discussion group, opened at the
-/// message that holds the thread.
+/// "12 comments" under a channel post: opens the post's comment thread
+/// via `messages.getReplies` instead of dumping into the whole discussion group.
 fn open_discussion(message_id: i32) {
     let Some(Some(peer)) = with_app(|app| app.chat) else { return };
     run(
         async move { oxigram_core::chats::discussion(tg(), peer, message_id).await },
-        |result| match result {
-            Ok((peer_id, id)) => open_chat_at(peer_id, Some(id)),
+        move |result| match result {
+            Ok((discussion_peer, thread_id)) => open_thread(peer, message_id, discussion_peer, thread_id),
             Err(err) => menus::toast(format::error(&err)),
+        },
+    );
+}
+
+fn open_thread(channel_peer: i64, post_id: i32, discussion_peer: i64, thread_id: i32) {
+    pictures::close_viewer();
+    let Some(generation) = with_app(|app| {
+        app.nav_history.visit(channel_peer, Some(post_id));
+        app.chat = Some(discussion_peer);
+        app.thread = Some(thread_id);
+        app.generation += 1;
+        app.messages.clear();
+        app.message_model.clear();
+        app.thumbs.clear();
+        app.replies.clear();
+        app.revealed_spoilers.clear();
+        app.selected.clear();
+        app.history_done = false;
+        app.history_loading = true;
+        app.compose = messages::Compose::None;
+        if let Some(ui) = app.ui.upgrade() {
+            ui.set_select_mode(false);
+            app.search.reset(&ui);
+            ui.set_bar_mode(SharedString::new());
+            ui.set_selecting_id(-1);
+            ui.set_chat_title(tr!("Comments").into());
+            ui.set_chat_initial(format::initial(&tr!("Comments")).into());
+            ui.set_chat_saved(false);
+            ui.set_chat_color(format::avatar_color(discussion_peer));
+            ui.set_chat_has_photo(false);
+            ui.set_chat_subtitle(SharedString::new());
+            ui.set_chat_error(SharedString::new());
+            ui.set_chat_can_post(true);
+            ui.set_chat_open(true);
+            ui.set_history_loading(true);
+            ui.invoke_set_composer(SharedString::new());
+            ui.invoke_scroll_to_bottom();
+            ui.invoke_focus_composer();
+        }
+        app.allowed = reactions::Allowed::Unknown;
+        app.generation
+    }) else {
+        return;
+    };
+    tg().ui.set_active_chat(Some(discussion_peer));
+    run(
+        async move { chats::replies(tg(), discussion_peer, thread_id, None, HISTORY_PAGE).await },
+        move |page| {
+            with_app(|app| {
+                if app.generation != generation {
+                    return;
+                }
+                app.history_loading = false;
+                match page {
+                    Ok(mut rows) => {
+                        app.history_done = rows.len() < HISTORY_PAGE;
+                        rows.reverse();
+                        app.set_messages(rows);
+                    }
+                    Err(err) => app.chat_error(&err),
+                }
+                if let Some(ui) = app.ui.upgrade() {
+                    ui.set_history_loading(false);
+                }
+            });
         },
     );
 }
@@ -1014,11 +1154,19 @@ fn navigate_chat(forward: bool) {
 
 fn open_chat_internal(peer: i64, target: Option<i32>, record_history: bool) {
     pictures::close_viewer();
-    let Some(generation) = with_app(|app| {
+    let Some((generation, unread_after)) = with_app(|app| {
         if record_history {
             app.nav_history.visit(peer, target);
         }
+        let unread_after = if target.is_none() {
+            app.dialog(peer)
+                .filter(|d| d.unread > 0 && d.read_inbox > 0 && d.read_inbox < d.last_id)
+                .map(|d| (d.read_inbox, d.unread))
+        } else {
+            None
+        };
         app.chat = Some(peer);
+        app.thread = None;
         app.generation += 1;
         app.messages.clear();
         app.message_model.clear();
@@ -1052,7 +1200,9 @@ fn open_chat_internal(peer: i64, target: Option<i32>, record_history: bool) {
             ui.set_history_loading(true);
             // Its draft, if the chat has one.
             ui.invoke_set_composer(drafts::get(peer).into());
-            ui.invoke_scroll_to_bottom();
+            if target.is_none() && unread_after.is_none() {
+                ui.invoke_scroll_to_bottom();
+            }
             // Type right away, without clicking the field (not in read-only channels).
             if ui.get_chat_can_post() {
                 ui.invoke_focus_composer();
@@ -1064,7 +1214,7 @@ fn open_chat_internal(peer: i64, target: Option<i32>, record_history: bool) {
         }
         app.allowed = reactions::Allowed::Unknown;
         app.refresh_dialogs();
-        app.generation
+        (app.generation, unread_after)
     }) else {
         return;
     };
@@ -1097,42 +1247,49 @@ fn open_chat_internal(peer: i64, target: Option<i32>, record_history: bool) {
         return;
     }
     let unread = with_app(|app| app.dialog(peer).is_some_and(|d| d.unread > 0)).unwrap_or(false);
-    run(
-        async move { chats::cached_history(tg(), peer, None, HISTORY_PAGE).await },
-        move |cached| {
-            with_app(|app| {
-                if app.generation != generation {
-                    return;
-                }
-                if let Ok(mut rows) = cached {
-                    rows.reverse();
-                    app.set_messages(rows);
-                }
-            });
-            run(
-                async move { chats::history(tg(), peer, None, HISTORY_PAGE).await },
-                move |fresh| {
-                    with_app(|app| {
-                        if app.generation != generation {
-                            return;
-                        }
-                        app.history_loading = false;
-                        match fresh {
-                            Ok(mut rows) => {
-                                app.history_done = rows.len() < HISTORY_PAGE;
-                                rows.reverse();
-                                app.set_messages(rows);
+    let jump_after = unread_after.map(|(id, _)| id);
+    if let Some((read_inbox, unread_count)) = unread_after
+        && unread_count >= HISTORY_PAGE as i32
+    {
+        search::load_unread_window(peer, read_inbox, generation);
+    } else {
+        run(
+            async move { chats::cached_history(tg(), peer, None, HISTORY_PAGE).await },
+            move |cached| {
+                with_app(|app| {
+                    if app.generation != generation {
+                        return;
+                    }
+                    if let Ok(mut rows) = cached {
+                        rows.reverse();
+                        app.set_messages_at(rows, jump_after);
+                    }
+                });
+                run(
+                    async move { chats::history(tg(), peer, None, HISTORY_PAGE).await },
+                    move |fresh| {
+                        with_app(|app| {
+                            if app.generation != generation {
+                                return;
                             }
-                            Err(err) => app.chat_error(&err),
-                        }
-                        if let Some(ui) = app.ui.upgrade() {
-                            ui.set_history_loading(false);
-                        }
-                    });
-                },
-            );
-        },
-    );
+                            app.history_loading = false;
+                            match fresh {
+                                Ok(mut rows) => {
+                                    app.history_done = rows.len() < HISTORY_PAGE;
+                                    rows.reverse();
+                                    app.set_messages_at(rows, jump_after);
+                                }
+                                Err(err) => app.chat_error(&err),
+                            }
+                            if let Some(ui) = app.ui.upgrade() {
+                                ui.set_history_loading(false);
+                            }
+                        });
+                    },
+                );
+            },
+        );
+    }
     // Opening a chat reads it, as in the official apps.
     if unread {
         mark_read(peer);
@@ -1145,6 +1302,7 @@ fn mark_read(peer: i64) {
             with_app(|app| {
                 if let Some(dialog) = app.dialogs.iter_mut().find(|d| d.id == peer) {
                     dialog.unread = 0;
+                    dialog.read_inbox = dialog.last_id;
                 }
                 app.refresh_dialogs();
             });
@@ -1153,7 +1311,7 @@ fn mark_read(peer: i64) {
 }
 
 fn load_older() {
-    let Some(Some((peer, before, generation))) = with_app(|app| {
+    let Some(Some((peer, before, thread, generation))) = with_app(|app| {
         if app.history_loading || app.history_done {
             return None;
         }
@@ -1163,12 +1321,17 @@ fn load_older() {
         if let Some(ui) = app.ui.upgrade() {
             ui.set_history_loading(true);
         }
-        Some((peer, before, app.generation))
+        Some((peer, before, app.thread, app.generation))
     }) else {
         return;
     };
     run(
-        async move { chats::history(tg(), peer, Some(before), HISTORY_PAGE).await },
+        async move {
+            match thread {
+                Some(thread_id) => chats::replies(tg(), peer, thread_id, Some(before), HISTORY_PAGE).await,
+                None => chats::history(tg(), peer, Some(before), HISTORY_PAGE).await,
+            }
+        },
         move |page| {
             with_app(|app| {
                 if app.generation != generation {
@@ -1535,7 +1698,7 @@ impl App {
             media: label.into(),
             media_link: media_link.into(),
             buttons: buttons::rows(m),
-            comments_text: comments_text(m.comments).into(),
+            comments_text: comments_text(parts.iter().map(|p| p.comments).max().unwrap_or(0)).into(),
             track: track.kind,
             track_title: track.title.into(),
             track_total: track.total.into(),
@@ -1600,11 +1763,22 @@ impl App {
     }
 
     fn set_messages(&mut self, rows: Vec<MessageRow>) {
+        self.set_messages_at(rows, None);
+    }
+
+    fn set_messages_at(&mut self, rows: Vec<MessageRow>, jump_after: Option<i32>) {
         self.messages = rows;
         let items: Vec<MessageItem> = (0..self.messages.len()).map(|i| self.item(i)).collect();
         self.message_model.set_vec(items);
         if let Some(ui) = self.ui.upgrade() {
-            ui.invoke_scroll_to_bottom();
+            if let Some(after) = jump_after
+                && let Some(index) = self.messages.iter().position(|m| m.id > after)
+            {
+                let head = self.album(index).start;
+                ui.invoke_jump_to(head as i32, self.messages[head].id);
+            } else {
+                ui.invoke_scroll_to_bottom();
+            }
         }
     }
 
@@ -1681,6 +1855,7 @@ impl App {
 
     fn apply_events(&mut self, events: Vec<UiEvent>) {
         let mut read_now = None;
+        let mut reconnected = false;
         for event in events {
             match event {
                 UiEvent::Typing { peer_id, user_id, action } => {
@@ -1694,6 +1869,7 @@ impl App {
                     }
                 }
                 UiEvent::Message { message, peer } => {
+                    self.last_sync = std::time::Instant::now();
                     if let Some(sender) = message.sender_id {
                         self.typing.remove(message.peer_id, sender);
                     }
@@ -1727,6 +1903,7 @@ impl App {
                             archived: false,
                             photo_id: peer.photo_id,
                             read_outbox: 0,
+                            read_inbox: 0,
                             unread_reactions: 0,
                             muted: false,
                             contact: false,
@@ -1737,7 +1914,14 @@ impl App {
                     if open && !message.outgoing {
                         read_now = Some(message.peer_id);
                     }
-                    self.add_message(message);
+                    let in_thread = self.thread.is_some_and(|t| {
+                        self.chat == Some(message.peer_id)
+                            && message.reply_to_id != Some(t)
+                            && message.id != t
+                    });
+                    if !in_thread {
+                        self.add_message(message);
+                    }
                 }
                 UiEvent::Edited { message } => {
                     if let Some(dialog) = self
@@ -1801,6 +1985,10 @@ impl App {
                 }
                 UiEvent::Upload { token, bytes } => sending::progress(&token, bytes),
                 UiEvent::Connection { online } => {
+                    if !self.online && online {
+                        reconnected = true;
+                    }
+                    self.online = online;
                     if let Some(ui) = self.ui.upgrade() {
                         ui.set_online(online);
                     }
@@ -1812,6 +2000,9 @@ impl App {
         self.refresh_dialogs();
         if let Some(peer) = read_now {
             mark_read(peer);
+        }
+        if reconnected {
+            slint::Timer::single_shot(Duration::ZERO, sync_after_idle);
         }
     }
 }

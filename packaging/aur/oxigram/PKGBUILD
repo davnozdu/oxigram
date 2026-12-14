@@ -1,6 +1,6 @@
 # Maintainer: Timon2306 <https://github.com/Timon2306>
 pkgname=oxigram
-pkgver=0.3.2
+pkgver=0.4.0
 pkgrel=1
 pkgdesc="Native Telegram desktop client in Rust that runs in a few MB of RAM"
 arch=('x86_64' 'aarch64')
@@ -14,7 +14,7 @@ optdepends=('gst-plugins-good: more video formats'
 conflicts=('oxigram-bin')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('ebc8a197228ef2d568544dfcf92a023314b8a0cefc30291fbe23c914a72c896e')
+sha256sums=('dbfea96d165783217b732061334a1a8d3739611d595615d4f46425ed89d093fe')
 
 prepare() {
   cd "$pkgname-$pkgver"

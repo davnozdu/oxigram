@@ -2175,3 +2175,24 @@ msgstr "Стикеры не найдены"
 
 msgid "No saved GIFs"
 msgstr "Нет сохранённых GIF"
+
+msgid "Members"
+msgstr "Участники"
+
+msgid "Comments"
+msgstr "Комментарии"
+
+msgid "Photos"
+msgstr "Фото"
+
+msgid "Videos"
+msgstr "Видео"
+
+msgid "Files"
+msgstr "Файлы"
+
+msgid "Links"
+msgstr "Ссылки"
+
+msgid "Voice"
+msgstr "Голосовые"

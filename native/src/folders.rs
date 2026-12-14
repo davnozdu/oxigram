@@ -184,6 +184,7 @@ mod tests {
             archived: false,
             photo_id: None,
             read_outbox: 0,
+            read_inbox: 0,
             unread_reactions: 0,
             muted: false,
             contact: false,

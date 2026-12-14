@@ -23,6 +23,10 @@ use crate::store::chats::{self as cache, MessageRow, Presence};
 const BATCH_WINDOW: Duration = Duration::from_millis(30);
 const MAX_BATCH: usize = 100;
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// Probe the connection when no update arrives for this long, so half-open
+/// sockets (sleep, NAT timeouts on Windows) are noticed right away.
+const IDLE_PING: Duration = Duration::from_secs(120);
+const PING_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -229,17 +233,38 @@ pub async fn run(client: Client, receiver: mpsc::Receiver<UpdatesLike>, db: Db, 
     let mut online = true;
     let mut backoff = Duration::from_secs(1);
     loop {
-        let first = match stream.next().await {
-            Ok(update) => update,
+        let first = match timeout(IDLE_PING, stream.next()).await {
+            Ok(Ok(update)) => update,
             // The network task is gone (sign-out or shutdown): nothing to read.
-            Err(InvocationError::Dropped(_)) => return,
-            Err(_) => {
+            Ok(Err(InvocationError::Dropped(_))) => return,
+            Ok(Err(_)) => {
                 if online {
                     online = false;
                     ui.send(vec![UiEvent::Connection { online: false }]);
                 }
                 sleep(backoff).await;
                 backoff = (backoff * 2).min(MAX_BACKOFF);
+                continue;
+            }
+            Err(_) => {
+                match timeout(PING_TIMEOUT, client.invoke(&tl::functions::updates::GetState {})).await {
+                    Ok(Ok(_)) => {
+                        if !online {
+                            online = true;
+                            ui.send(vec![UiEvent::Connection { online: true }]);
+                        }
+                        backoff = Duration::from_secs(1);
+                    }
+                    Ok(Err(InvocationError::Dropped(_))) => return,
+                    _ => {
+                        if online {
+                            online = false;
+                            ui.send(vec![UiEvent::Connection { online: false }]);
+                        }
+                        sleep(backoff).await;
+                        backoff = (backoff * 2).min(MAX_BACKOFF);
+                    }
+                }
                 continue;
             }
         };

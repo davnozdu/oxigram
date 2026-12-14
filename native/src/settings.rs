@@ -73,6 +73,9 @@ pub struct Settings {
     /// Player repeat mode: "off", "all", or "one".
     #[serde(rename = "playerRepeat")]
     pub player_repeat: String,
+    /// Custom UI scale set by Ctrl+wheel; `None` uses `text_size`.
+    #[serde(rename = "uiScale")]
+    pub ui_scale: Option<f32>,
 }
 
 impl Default for Settings {
@@ -94,6 +97,7 @@ impl Default for Settings {
             language: String::new(),
             player_volume: 1.0,
             player_repeat: "off".to_owned(),
+            ui_scale: None,
         }
     }
 }
@@ -206,6 +210,7 @@ fn cycle_language() {
 
 pub fn wire(window: &AppWindow) {
     window.on_cycle_text_size(cycle_text_size);
+    window.on_zoom_ui(zoom_ui);
     window.on_cycle_language(cycle_language);
     window.set_language_label(language_label(&Settings::load().language).into());
     apply_look(window);
@@ -289,7 +294,9 @@ fn size_label(size: &str) -> String {
 /// Puts the theme and the text size from the settings on screen.
 pub fn apply_look(ui: &AppWindow) {
     use slint::ComponentHandle;
-    let Some((light, size)) = with_app(|app| (app.settings.light_theme, app.settings.text_size.clone())) else {
+    let Some((light, size, ui_scale)) =
+        with_app(|app| (app.settings.light_theme, app.settings.text_size.clone(), app.settings.ui_scale))
+    else {
         return;
     };
     let theme = ui.global::<crate::Theme>();
@@ -297,8 +304,25 @@ pub fn apply_look(ui: &AppWindow) {
     #[cfg(feature = "device")]
     let light = std::env::var("XREAL_TG_THEME").ok().as_deref() == Some("light");
     theme.set_light(light);
-    theme.set_scale(scale(&size));
+    theme.set_scale(ui_scale.unwrap_or_else(|| scale(&size)));
     ui.set_text_size_label(size_label(&size).into());
+}
+
+/// Adjusts the interface scale with Ctrl+wheel over the chat or chat list.
+fn zoom_ui(delta: f32) {
+    if delta == 0.0 {
+        return;
+    }
+    with_app(|app| {
+        let current = app.settings.ui_scale.unwrap_or_else(|| scale(&app.settings.text_size));
+        let step = if delta > 0.0 { 0.05 } else { -0.05 };
+        let next = ((current + step).clamp(0.75, 1.6) * 100.0).round() / 100.0;
+        app.settings.ui_scale = Some(next);
+        app.settings.save();
+    });
+    if let Some(ui) = ui() {
+        apply_look(&ui);
+    }
 }
 
 /// "Размер текста" in the settings: normal → large → small → normal.
@@ -310,6 +334,7 @@ fn cycle_text_size() {
             _ => "normal",
         };
         app.settings.text_size = next.to_owned();
+        app.settings.ui_scale = None;
         app.settings.save();
     });
     if let Some(ui) = ui() {

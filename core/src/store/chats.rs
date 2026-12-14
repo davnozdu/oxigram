@@ -27,6 +27,9 @@ pub struct DialogRow {
     pub photo_id: Option<String>,
     /// Own messages up to this ID have been read by the other side.
     pub read_outbox: i32,
+    /// Incoming messages up to this ID have been read by the user. Not cached:
+    /// a column would break older builds sharing the database.
+    pub read_inbox: i32,
     /// Reactions to own messages not seen yet.
     pub unread_reactions: i32,
     /// Notifications are off for this chat.
@@ -416,6 +419,7 @@ pub fn load_dialogs(conn: &Connection) -> rusqlite::Result<Vec<DialogRow>> {
             archived: row.get(8)?,
             photo_id: row.get(9)?,
             read_outbox: row.get(10)?,
+            read_inbox: 0,
             unread_reactions: row.get(11)?,
             last_id: row.get(12)?,
             muted: row.get(13)?,
@@ -615,6 +619,7 @@ mod tests {
             archived: false,
             photo_id: None,
             read_outbox: 0,
+            read_inbox: 0,
             unread_reactions: 0,
             muted: false,
             contact: false,

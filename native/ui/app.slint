@@ -113,6 +113,19 @@ export struct ProfileLine {
     label: string,
 }
 
+export struct SharedTab {
+    kind: string,
+    label: string,
+    count: int,
+}
+
+export struct SharedItem {
+    id: int,
+    title: string,
+    subtitle: string,
+    kind: string,
+}
+
 // One picture inside a bubble (a whole single picture, or an album cell).
 // Geometry is in logical pixels at the natural size; the bubble scales it.
 export struct MediaCell {
@@ -505,6 +518,7 @@ component DialogRow inherits Rectangle {
     in property <bool> focused;
     callback clicked();
     callback context(length, length);
+    callback zoom(length);
     height: max(66px, 66px * Theme.scale);
     background: root.focused ? #2b5278 : root.item.active ? Theme.active : touch.has-hover ? Theme.hover : transparent;
     border-width: root.focused ? 2px : 0px;
@@ -517,6 +531,14 @@ component DialogRow inherits Rectangle {
         pointer-event(event) => {
             if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
                 root.context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        scroll-event(event) => {
+            if (event.modifiers.control) {
+                root.zoom(event.delta-y);
+                accept
+            } else {
+                reject
             }
         }
     }
@@ -1087,6 +1109,7 @@ component MediaBox inherits Rectangle {
     callback open(int);
     callback context(length, length);
     callback wheel(length);
+    callback zoom(length);
     width: root.m.media-w * root.k;
     height: root.m.media-h * root.k;
     for c in root.m.cells: Rectangle {
@@ -1188,6 +1211,7 @@ component FileRow inherits Rectangle {
     callback click(int);
     callback context(length, length);
     callback wheel(length);
+    callback zoom(length);
     height: 48px;
     property <color> lit: root.outgoing ? #ffffff : Theme.accent;
     property <color> dim: root.outgoing ? #ffffffb3 : Theme.dim;
@@ -1299,6 +1323,7 @@ component TrackRow inherits Rectangle {
     callback pick();
     callback context(length, length);
     callback wheel(length);
+    callback zoom(length);
     width: 230px;
     height: 44px;
     property <bool> active: Player.shown == root.m.id && Player.state != 0;
@@ -1474,6 +1499,7 @@ component MessageView inherits VerticalLayout {
     in property <length> max-bubble;
     callback context(length, length);
     callback wheel(length);
+    callback zoom(length);
     // Text is drawn with the light Text element; only a message picked with
     // "Выделить текст" in its menu becomes a selectable TextInput. A
     // TextInput per bubble made rows several times costlier to create while
@@ -1626,7 +1652,11 @@ component MessageView inherits VerticalLayout {
                     }
                 }
                 scroll-event(event) => {
-                    root.wheel(event.delta-y);
+                    if (event.modifiers.control) {
+                        root.zoom(event.delta-y);
+                    } else {
+                        root.wheel(event.delta-y);
+                    }
                     accept
                 }
             }
@@ -2804,6 +2834,7 @@ component SettingsPanel inherits Rectangle {
     // "Мелкий" / "Обычный" / "Крупный"
     in property <string> text-size;
     callback cycle-text-size();
+    callback zoom-ui(length);
     callback close();
     callback toggle(string);
     callback clear-cache();
@@ -3487,6 +3518,8 @@ export component AppWindow inherits Window {
     callback pick-folder(int);
 
     // Unsent text of the open chat; Rust keeps it per chat
+    in-out property <length> composer-max-height: 140px;
+    in-out property <bool> composer-expanded: false;
     in-out property <string> composer-text <=> composer.text;
     callback composer-changed(string);
 
@@ -3513,7 +3546,13 @@ export component AppWindow inherits Window {
     in property <bool> info-saved;
     in property <bool> info-can-mute;
     in property <[ProfileLine]> info-lines;
+    in property <[SharedTab]> info-media-tabs;
+    in-out property <string> info-media-kind;
+    in property <[SharedItem]> info-media-items;
+    in property <bool> info-media-loading;
     callback open-info();
+    callback info-media-tab(string);
+    callback info-media-open(int, string);
     // Wide windows keep the column beside the chat; narrow ones draw it over the chat
     property <length> info-width: min(340px, root.width);
     // (docked only while the chat beside it keeps 480 px: list 341 + chat + 340)
@@ -3538,6 +3577,7 @@ export component AppWindow inherits Window {
     // Look and hotkeys
     in property <string> text-size-label: @tr("Normal");
     callback cycle-text-size();
+    callback zoom-ui(length);
     callback next-chat(bool);
     callback edit-last();
     // Selection of several messages
@@ -3892,6 +3932,8 @@ export component AppWindow inherits Window {
     // The comments of a channel post: open its discussion group
     callback open-discussion(int);
     callback viewer-close();
+    callback viewer-prev();
+    callback viewer-next();
     callback viewer-save();
     callback viewer-menu(length, length);
     // Video in the viewer
@@ -3910,6 +3952,11 @@ export component AppWindow inherits Window {
     in property <bool> viewer-open;
     in property <image> viewer-image;
     in property <bool> viewer-has-image;
+    in property <bool> viewer-has-prev;
+    in property <bool> viewer-has-next;
+    in-out property <float> viewer-zoom: 1.0;
+    in-out property <length> viewer-pan-x: 0px;
+    in-out property <length> viewer-pan-y: 0px;
     // The size the picture is drawn at, in logical px: Rust sets it to the
     // decoded size, so the renderer never has to scale (which looks soft).
     in property <length> viewer-image-width;
@@ -3926,9 +3973,17 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         capture-key-pressed(event) => {
-            // Space pauses a video in the viewer.
+            // Space pauses a video in the viewer; Left/Right switches media.
             if (event.text == " " && root.viewer-open && root.viewer-video) {
                 root.viewer-toggle-play();
+                return accept;
+            }
+            if (event.text == Key.LeftArrow && root.viewer-open && root.viewer-has-prev) {
+                root.viewer-prev();
+                return accept;
+            }
+            if (event.text == Key.RightArrow && root.viewer-open && root.viewer-has-next) {
+                root.viewer-next();
                 return accept;
             }
             // Ctrl+C / X / V / A / Z in another layout ("м" for "v" in the Russian
@@ -4237,6 +4292,9 @@ export component AppWindow inherits Window {
                         context(x, y) => {
                             root.dialog-menu(index, x, y);
                         }
+                        zoom(dy) => {
+                            root.zoom-ui(dy);
+                        }
                     }
                     changed content-y => {
                         if (-self.content-y + self.visible-height > self.content-height - 400px) {
@@ -4277,6 +4335,9 @@ export component AppWindow inherits Window {
                         }
                         context(x, y) => {
                             root.dialog-menu(index, x, y);
+                        }
+                        zoom(dy) => {
+                            root.zoom-ui(dy);
                         }
                     }
                     if search.text != "" && root.found-chats.length > 0: Rectangle {
@@ -4665,7 +4726,7 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                         Rectangle {
-                                            x: parent.width * Player.volume - 5px;
+                                            x: (parent.width - 10px) * Player.volume;
                                             y: 4px;
                                             width: 10px;
                                             height: 10px;
@@ -4676,12 +4737,12 @@ export component AppWindow inherits Window {
                                             mouse-cursor: pointer;
                                             pointer-event(event) => {
                                                 if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
-                                                    Player.set-volume(clamp(self.mouse-x / self.width, 0, 1));
+                                                    Player.set-volume(clamp((self.mouse-x - 5px) / max(1px, self.width - 10px), 0, 1));
                                                 }
                                             }
                                             moved => {
                                                 if (self.pressed) {
-                                                    Player.set-volume(clamp(self.mouse-x / self.width, 0, 1));
+                                                    Player.set-volume(clamp((self.mouse-x - 5px) / max(1px, self.width - 10px), 0, 1));
                                                 }
                                             }
                                             scroll-event(event) => {
@@ -5017,7 +5078,11 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 scroll-event(event) => {
-                                    root.smooth-scroll(event.delta-y);
+                                    if (event.modifiers.control) {
+                                        root.zoom-ui(event.delta-y);
+                                    } else {
+                                        root.smooth-scroll(event.delta-y);
+                                    }
                                     accept
                                 }
                             }
@@ -5035,6 +5100,9 @@ export component AppWindow inherits Window {
                                     }
                                     wheel(dy) => {
                                         root.smooth-scroll(dy);
+                                    }
+                                    zoom(dy) => {
+                                        root.zoom-ui(dy);
                                     }
                                     selecting: root.selecting-id == m.id;
                                     stop-select => {
@@ -5414,11 +5482,13 @@ export component AppWindow inherits Window {
 
                         Rectangle {
                             horizontal-stretch: 1;
-                            height: max(40px, min(140px, composer.preferred-height + 20px));
+                            property <length> max-h: root.composer-expanded ? max(220px, root.height * 0.55) : root.composer-max-height;
+                            height: root.composer-expanded ? self.max-h : max(40px, min(self.max-h, composer.preferred-height + 20px));
                             border-radius: 20px;
                             background: Theme.input;
                             border-width: 1px;
                             border-color: composer.has-focus ? Theme.accent : transparent;
+                            clip: true;
                             if composer.text == "": Text {
                                 x: 14px;
                                 y: 10px;
@@ -5428,7 +5498,7 @@ export component AppWindow inherits Window {
                             FocusScope {
                                 x: 14px;
                                 y: 10px;
-                                width: parent.width - 28px;
+                                width: parent.width - 44px;
                                 height: parent.height - 20px;
                                 capture-key-pressed(event) => {
                                     if (event.text == Key.Return && !event.modifiers.shift) {
@@ -5437,21 +5507,81 @@ export component AppWindow inherits Window {
                                     }
                                     reject
                                 }
-                                composer := TextInput {
+                                composer-scroll := Flickable {
                                     width: parent.width;
                                     height: parent.height;
-                                    single-line: false;
-                                    wrap: word-wrap;
-                                    color: Theme.text;
-                                    selection-background-color: #4a7bb7;
-                                    changed has-focus => {
-                                        if (self.has-focus) {
-                                            DeviceKeyboard.want();
+                                    content-height: max(self.height, composer.preferred-height);
+                                    composer := TextInput {
+                                        width: composer-scroll.width;
+                                        height: max(composer-scroll.height, self.preferred-height);
+                                        single-line: false;
+                                        wrap: word-wrap;
+                                        color: Theme.text;
+                                        selection-background-color: #4a7bb7;
+                                        changed has-focus => {
+                                            if (self.has-focus) {
+                                                DeviceKeyboard.want();
+                                            }
+                                        }
+                                        changed text => {
+                                            if (self.text == "") {
+                                                composer-scroll.content-y = 0px;
+                                            }
+                                            root.composer-changed(self.text);
+                                        }
+                                        cursor-position-changed(cursor-pos) => {
+                                            if (cursor-pos.y + 22px + composer-scroll.content-y > composer-scroll.height) {
+                                                composer-scroll.content-y = max(composer-scroll.height - composer-scroll.content-height, composer-scroll.height - (cursor-pos.y + 22px));
+                                            } else if (cursor-pos.y + composer-scroll.content-y < 0px) {
+                                                composer-scroll.content-y = min(0px, -cursor-pos.y);
+                                            }
                                         }
                                     }
-                                    changed text => {
-                                        root.composer-changed(self.text);
+                                }
+                            }
+                            // Drag the top edge to resize the composer height.
+                            TouchArea {
+                                x: 14px;
+                                y: 0px;
+                                width: parent.width - 42px;
+                                height: 6px;
+                                mouse-cursor: row-resize;
+                                property <length> drag-start-y;
+                                property <length> start-h;
+                                pointer-event(event) => {
+                                    if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
+                                        root.composer-expanded = false;
+                                        self.drag-start-y = self.absolute-position.y + self.mouse-y;
+                                        self.start-h = parent.height;
                                     }
+                                }
+                                moved => {
+                                    if (self.pressed) {
+                                        let dy = self.drag-start-y - (self.absolute-position.y + self.mouse-y);
+                                        root.composer-max-height = clamp(self.start-h + dy, 80px, max(220px, root.height * 0.6));
+                                    }
+                                }
+                            }
+                            composer-expand-btn := Rectangle {
+                                visible: composer.preferred-height + 20px > 90px || root.composer-expanded;
+                                x: parent.width - 30px;
+                                y: 7px;
+                                width: 22px;
+                                height: 22px;
+                                border-radius: 11px;
+                                background: expand-touch.has-hover ? Theme.hover : transparent;
+                                expand-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.composer-expanded = !root.composer-expanded;
+                                    }
+                                }
+                                StrokeIcon {
+                                    x: 4px;
+                                    y: 4px;
+                                    size: 14px;
+                                    tint: Theme.dim;
+                                    commands: root.composer-expanded ? "M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7" : "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7";
                                 }
                             }
                         }
@@ -5701,6 +5831,84 @@ export component AppWindow inherits Window {
                         }
                         for line in root.info-lines: ProfileRow {
                             line: line;
+                        }
+                        if root.info-media-tabs.length > 0: Rectangle {
+                            height: 9px;
+                            Rectangle {
+                                y: 4px;
+                                height: 1px;
+                                background: Theme.border;
+                            }
+                        }
+                        if root.info-media-tabs.length > 0: Flickable {
+                            height: 36px;
+                            content-width: media-tabs-row.preferred-width;
+                            media-tabs-row := HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                spacing: 6px;
+                                for tab in root.info-media-tabs: Rectangle {
+                                    height: 30px;
+                                    width: tab-txt.preferred-width + 20px;
+                                    y: 3px;
+                                    border-radius: 15px;
+                                    background: tab.kind == root.info-media-kind ? Theme.accent : tab-touch.has-hover ? Theme.hover : Theme.input;
+                                    tab-touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.info-media-tab(tab.kind);
+                                        }
+                                    }
+                                    tab-txt := Text {
+                                        x: 10px;
+                                        width: self.preferred-width;
+                                        height: parent.height;
+                                        text: tab.label + " " + tab.count;
+                                        color: tab.kind == root.info-media-kind ? Theme.accent-text : Theme.text;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                        if root.info-media-loading: Rectangle {
+                            height: 40px;
+                            Text {
+                                x: 20px;
+                                text: @tr("Loading…");
+                                color: Theme.dim;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        for item in root.info-media-items: Rectangle {
+                            height: 48px;
+                            background: shared-item-touch.has-hover ? Theme.hover : transparent;
+                            shared-item-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.info-media-open(item.id, item.kind);
+                                }
+                            }
+                            VerticalLayout {
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: item.title;
+                                    color: Theme.text;
+                                    font-size: 14px;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: item.subtitle;
+                                    color: Theme.dim;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
                         }
                         Rectangle {
                             height: 16px;
@@ -6600,6 +6808,7 @@ export component AppWindow inherits Window {
         y: 0;
         width: root.width;
         height: root.height;
+        clip: true;
         background: #000000e6;
         TouchArea {
             clicked => {
@@ -6611,17 +6820,144 @@ export component AppWindow inherits Window {
                 }
             }
             scroll-event(event) => {
+                if (!root.viewer-video && root.viewer-has-image) {
+                    let factor = event.modifiers.control ? 1.08 : 1.18;
+                    let next = event.delta-y > 0 ? root.viewer-zoom * factor : root.viewer-zoom / factor;
+                    root.viewer-zoom = clamp(next, 1.0, 6.0);
+                    if (root.viewer-zoom <= 1.001) {
+                        root.viewer-zoom = 1.0;
+                        root.viewer-pan-x = 0px;
+                        root.viewer-pan-y = 0px;
+                    } else {
+                        let max-x = max(0px, (root.viewer-image-width * root.viewer-zoom - (root.width - 56px)) / 2);
+                        let max-y = max(0px, (root.viewer-image-height * root.viewer-zoom - (root.height - 140px)) / 2);
+                        root.viewer-pan-x = clamp(root.viewer-pan-x, -max-x, max-x);
+                        root.viewer-pan-y = clamp(root.viewer-pan-y, -max-y, max-y);
+                    }
+                }
                 accept
             }
         }
         if root.viewer-has-image: Image {
-            // Exactly the size Rust decoded: 1:1 pixels, no rescaling.
-            width: root.viewer-image-width;
-            height: root.viewer-image-height;
-            x: 28px + (parent.width - 56px - self.width) / 2;
-            y: 56px + (parent.height - 140px - self.height) / 2;
+            // Exactly the size Rust decoded at 1:1; zoomed by viewer-zoom.
+            width: root.viewer-image-width * root.viewer-zoom;
+            height: root.viewer-image-height * root.viewer-zoom;
+            x: 28px + (parent.width - 56px - self.width) / 2 + root.viewer-pan-x;
+            y: 56px + (parent.height - 140px - self.height) / 2 + root.viewer-pan-y;
             source: root.viewer-image;
             image-fit: contain;
+        }
+        if root.viewer-has-image && !root.viewer-video: TouchArea {
+            x: 28px + (parent.width - 56px - root.viewer-image-width * root.viewer-zoom) / 2 + root.viewer-pan-x;
+            y: 56px + (parent.height - 140px - root.viewer-image-height * root.viewer-zoom) / 2 + root.viewer-pan-y;
+            width: root.viewer-image-width * root.viewer-zoom;
+            height: root.viewer-image-height * root.viewer-zoom;
+            mouse-cursor: root.viewer-zoom > 1.0 ? (self.panning ? grabbing : grab) : pointer;
+            property <length> drag-start-x;
+            property <length> drag-start-y;
+            property <length> pan-start-x;
+            property <length> pan-start-y;
+            property <bool> panning;
+            property <bool> dragged;
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.right && event.kind == PointerEventKind.down) {
+                    root.viewer-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                } else if (event.kind == PointerEventKind.down && (event.button == PointerEventButton.middle || (event.button == PointerEventButton.left && root.viewer-zoom > 1.0))) {
+                    self.panning = true;
+                    self.dragged = false;
+                    self.drag-start-x = self.absolute-position.x + self.mouse-x;
+                    self.drag-start-y = self.absolute-position.y + self.mouse-y;
+                    self.pan-start-x = root.viewer-pan-x;
+                    self.pan-start-y = root.viewer-pan-y;
+                } else if (event.kind == PointerEventKind.up) {
+                    self.panning = false;
+                }
+            }
+            moved => {
+                if (self.panning) {
+                    let dx = (self.absolute-position.x + self.mouse-x) - self.drag-start-x;
+                    let dy = (self.absolute-position.y + self.mouse-y) - self.drag-start-y;
+                    if (abs(dx) > 3px || abs(dy) > 3px) {
+                        self.dragged = true;
+                    }
+                    if (root.viewer-zoom > 1.0) {
+                        let max-x = max(0px, (root.viewer-image-width * root.viewer-zoom - (root.width - 56px)) / 2);
+                        let max-y = max(0px, (root.viewer-image-height * root.viewer-zoom - (root.height - 140px)) / 2);
+                        root.viewer-pan-x = clamp(self.pan-start-x + dx, -max-x, max-x);
+                        root.viewer-pan-y = clamp(self.pan-start-y + dy, -max-y, max-y);
+                    }
+                }
+            }
+            clicked => {
+                if (!self.dragged) {
+                    if (root.viewer-zoom > 1.0) {
+                        root.viewer-zoom = 1.0;
+                    } else {
+                        root.viewer-zoom = 2.0;
+                    }
+                    root.viewer-pan-x = 0px;
+                    root.viewer-pan-y = 0px;
+                }
+                self.dragged = false;
+            }
+            scroll-event(event) => {
+                let factor = event.modifiers.control ? 1.08 : 1.18;
+                let next = event.delta-y > 0 ? root.viewer-zoom * factor : root.viewer-zoom / factor;
+                root.viewer-zoom = clamp(next, 1.0, 6.0);
+                if (root.viewer-zoom <= 1.001) {
+                    root.viewer-zoom = 1.0;
+                    root.viewer-pan-x = 0px;
+                    root.viewer-pan-y = 0px;
+                } else {
+                    let max-x = max(0px, (root.viewer-image-width * root.viewer-zoom - (root.width - 56px)) / 2);
+                    let max-y = max(0px, (root.viewer-image-height * root.viewer-zoom - (root.height - 140px)) / 2);
+                    root.viewer-pan-x = clamp(root.viewer-pan-x, -max-x, max-x);
+                    root.viewer-pan-y = clamp(root.viewer-pan-y, -max-y, max-y);
+                }
+                accept
+            }
+        }
+        if root.viewer-has-prev: Rectangle {
+            x: 16px;
+            y: (parent.height - self.height) / 2;
+            width: 44px;
+            height: 44px;
+            border-radius: 22px;
+            background: prev-touch.has-hover ? #ffffff38 : #ffffff22;
+            prev-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.viewer-prev();
+                }
+            }
+            StrokeIcon {
+                x: 12px;
+                y: 12px;
+                tint: white;
+                stroke-width: 2.2px;
+                commands: "M15 18l-6-6 6-6";
+            }
+        }
+        if root.viewer-has-next: Rectangle {
+            x: parent.width - 60px;
+            y: (parent.height - self.height) / 2;
+            width: 44px;
+            height: 44px;
+            border-radius: 22px;
+            background: next-touch.has-hover ? #ffffff38 : #ffffff22;
+            next-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.viewer-next();
+                }
+            }
+            StrokeIcon {
+                x: 12px;
+                y: 12px;
+                tint: white;
+                stroke-width: 2.2px;
+                commands: "M9 18l6-6-6-6";
+            }
         }
         // Video controls: play/pause, time, seek bar, sound.
         if root.viewer-video: Rectangle {

@@ -21,6 +21,10 @@ pub fn set_focused(on: bool) {
     FOCUSED.store(on, Ordering::Relaxed);
 }
 
+pub fn is_focused() -> bool {
+    FOCUSED.load(Ordering::Relaxed)
+}
+
 pub fn mute_all() -> bool {
     MUTE_ALL.load(Ordering::Relaxed)
 }

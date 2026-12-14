@@ -252,7 +252,7 @@ fn send_text(text: SharedString) {
     if text.trim().is_empty() {
         return;
     }
-    let Some(Some((peer, compose))) = with_app(|app| app.chat.map(|peer| (peer, app.compose))) else {
+    let Some(Some((peer, compose, thread))) = with_app(|app| app.chat.map(|peer| (peer, app.compose, app.thread))) else {
         return;
     };
     if let Some(ui) = ui() {
@@ -292,7 +292,7 @@ fn send_text(text: SharedString) {
         Compose::Reply(_) | Compose::None => {
             let reply_to = match compose {
                 Compose::Reply(id) => Some(id),
-                _ => None,
+                _ => thread,
             };
             run(
                 async move { chats::send_message(tg(), peer, &text, reply_to).await },

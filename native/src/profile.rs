@@ -7,7 +7,7 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use oxigram_core::{tr, trn};
 
-use crate::{AppWindow, ProfileLine, format, run, tg, ui, with_app};
+use crate::{AppWindow, ProfileLine, SharedItem, SharedTab, format, run, tg, ui, with_app};
 
 /// The column's avatar is drawn at this size, in logical pixels.
 const PHOTO_PX: f32 = 120.0;
@@ -18,6 +18,18 @@ pub fn wire(window: &AppWindow) {
             ui.set_info_open(true);
         }
         load();
+    });
+    window.on_info_media_tab(|kind| {
+        let Some(Some((peer, generation))) = with_app(|app| app.chat.map(|p| (p, app.generation))) else {
+            return;
+        };
+        load_media(peer, kind.to_string(), generation);
+    });
+    window.on_info_media_open(|id, _kind| {
+        let Some(Some((peer, generation))) = with_app(|app| app.chat.map(|p| (p, app.generation))) else {
+            return;
+        };
+        crate::search::goto_message(peer, id, generation);
     });
 }
 
@@ -45,6 +57,10 @@ fn load() {
         ui.set_info_error(SharedString::new());
         ui.set_info_loading(true);
         ui.set_info_lines(ModelRc::new(VecModel::from(Vec::<ProfileLine>::new())));
+        ui.set_info_media_tabs(ModelRc::new(VecModel::from(Vec::<SharedTab>::new())));
+        ui.set_info_media_kind(SharedString::new());
+        ui.set_info_media_items(ModelRc::new(VecModel::from(Vec::<SharedItem>::new())));
+        ui.set_info_media_loading(false);
         match app.avatars.get(&peer) {
             Some(photo) => {
                 ui.set_info_photo(photo.clone());
@@ -77,17 +93,103 @@ fn load() {
                     ui.set_info_subtitle(subtitle(&info, bot, seen).into());
                     ui.set_info_lines(ModelRc::new(VecModel::from(lines(&info))));
                     ui.set_info_can_mute(info.kind != "saved");
+                    let tabs = media_tabs(&info.media);
+                    let first_kind = tabs.first().map(|t| t.kind.to_string());
+                    ui.set_info_media_tabs(ModelRc::new(VecModel::from(tabs)));
                     // Own profile or a photo the list did not know yet.
                     if let Some(photo_id) = info.photo_id.clone()
                         && !ui.get_info_has_photo()
                     {
                         load_photo(peer, photo_id, generation);
                     }
+                    if let Some(kind) = first_kind {
+                        load_media(peer, kind, generation);
+                    }
                 }
                 Err(err) => ui.set_info_error(format::error(&err).into()),
             }
         });
     });
+}
+
+fn media_label(kind: &str) -> String {
+    match kind {
+        "photo" => tr!("Photos"),
+        "video" => tr!("Videos"),
+        "file" => tr!("Files"),
+        "audio" => tr!("Audio"),
+        "link" => tr!("Links"),
+        "voice" => tr!("Voice"),
+        "gif" => "GIF".to_owned(),
+        _ => kind.to_owned(),
+    }
+}
+
+fn media_tabs(media: &[oxigram_core::chats::MediaCount]) -> Vec<SharedTab> {
+    media
+        .iter()
+        .map(|m| SharedTab {
+            kind: m.kind.into(),
+            label: media_label(m.kind).into(),
+            count: m.count,
+        })
+        .collect()
+}
+
+fn shared_item(row: &oxigram_core::store::chats::MessageRow, kind: &str) -> SharedItem {
+    let flat: String = row.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title = if !row.file_name.is_empty() {
+        row.file_name.clone()
+    } else if !flat.is_empty() {
+        flat.chars().take(80).collect()
+    } else {
+        format::kind_label(&row.kind)
+            .unwrap_or_else(|| media_label(kind))
+            .to_owned()
+    };
+    let mut meta = format::list_date(row.date);
+    if row.file_size > 0 {
+        meta = format!("{meta} · {}", crate::menus::format_size(row.file_size as u64));
+    } else if row.duration > 0 {
+        meta = format!("{meta} · {}:{:02}", row.duration / 60, row.duration % 60);
+    }
+    if !row.sender_name.is_empty() {
+        meta = format!("{} · {meta}", row.sender_name);
+    }
+    SharedItem {
+        id: row.id,
+        title: title.into(),
+        subtitle: meta.into(),
+        kind: kind.into(),
+    }
+}
+
+fn load_media(peer: i64, kind: String, generation: u64) {
+    if let Some(ui) = ui() {
+        ui.set_info_media_kind(kind.as_str().into());
+        ui.set_info_media_loading(true);
+        ui.set_info_media_items(ModelRc::new(VecModel::from(Vec::<SharedItem>::new())));
+    }
+    let kind_req = kind.clone();
+    run(
+        async move { chats::shared_media(tg(), peer, &kind_req, None, 30).await },
+        move |res| {
+            with_app(|app| {
+                if app.generation != generation {
+                    return;
+                }
+                let Some(ui) = app.ui.upgrade() else { return };
+                if ui.get_info_media_kind().as_str() != kind {
+                    return;
+                }
+                ui.set_info_media_loading(false);
+                if let Ok(rows) = res {
+                    let items: Vec<SharedItem> = rows.iter().map(|r| shared_item(r, &kind)).collect();
+                    ui.set_info_media_items(ModelRc::new(VecModel::from(items)));
+                }
+            });
+        },
+    );
 }
 
 /// The photo at the column's size (the list's one is too small).
@@ -202,6 +304,9 @@ fn lines(info: &PeerInfo) -> Vec<ProfileLine> {
     }
     if let Some(link) = info.invite_link.as_deref().filter(|l| !l.is_empty()) {
         rows.push(line(link.to_owned(), &tr!("Invite link")));
+    }
+    if !info.participants.is_empty() {
+        rows.push(line(info.participants.join("\n"), &tr!("Members")));
     }
     rows
 }

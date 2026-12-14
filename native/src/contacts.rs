@@ -146,6 +146,7 @@ fn pick(index: usize) {
                     archived: false,
                     photo_id,
                     read_outbox: 0,
+                    read_inbox: 0,
                     unread_reactions: 0,
                     muted: false,
                     contact: true,

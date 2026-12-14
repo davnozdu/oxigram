@@ -446,8 +446,6 @@ fn handle_chat(ui: &AppWindow, action: Action) {
                 if let Some(file) = m.files.row_data(0) {
                     ui.invoke_file_click(file.id);
                 }
-            } else if !m.comments_text.is_empty() {
-                ui.invoke_open_discussion(m.id);
             } else if player.get_state() != 0 {
                 player.invoke_toggle(player.get_active_id());
             } else {

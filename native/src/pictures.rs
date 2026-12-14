@@ -291,6 +291,8 @@ pub fn wire(window: &AppWindow) {
         slint::Timer::single_shot(Duration::ZERO, move || open(id));
     });
     window.on_viewer_close(close_viewer);
+    window.on_viewer_prev(|| step_viewer(-1));
+    window.on_viewer_next(|| step_viewer(1));
     window.on_viewer_save(save);
     window.on_viewer_menu(|x, y| viewer_menu(x, y));
     window.on_viewer_toggle_play(|| {
@@ -636,9 +638,41 @@ fn viewer_box(window: (u32, u32), scale: f32, video: bool) -> (u32, u32) {
     (width, height)
 }
 
+fn is_viewer_item(m: &oxigram_core::store::chats::MessageRow) -> bool {
+    matches!(m.kind.as_str(), "photo" | "video" | "gif" | "round")
+}
+
+fn viewer_neighbors(id: i32) -> (Option<i32>, Option<i32>) {
+    with_app(|app| {
+        let pos = app.messages.iter().position(|m| m.id == id)?;
+        let prev = app.messages[..pos].iter().rev().find(|m| is_viewer_item(m)).map(|m| m.id);
+        let next = app.messages[pos + 1..].iter().find(|m| is_viewer_item(m)).map(|m| m.id);
+        Some((prev, next))
+    })
+    .flatten()
+    .unwrap_or((None, None))
+}
+
+fn step_viewer(dir: isize) {
+    let target = with_app(|app| {
+        let id = app.viewer.as_ref()?.id;
+        let pos = app.messages.iter().position(|m| m.id == id)?;
+        if dir < 0 {
+            app.messages[..pos].iter().rev().find(|m| is_viewer_item(m)).map(|m| m.id)
+        } else {
+            app.messages[pos + 1..].iter().find(|m| is_viewer_item(m)).map(|m| m.id)
+        }
+    })
+    .flatten();
+    if let Some(id) = target {
+        open(id);
+    }
+}
+
 fn show(id: i32, peer: i64, size: i64, shown: Shown) {
     let token = VIEWER_TOKEN.fetch_add(1, Ordering::Relaxed) + 1;
     let Some(window) = ui() else { return };
+    let (prev, next) = viewer_neighbors(id);
     // The box the picture is drawn in, in device pixels: decoding to exactly
     // this leaves the renderer nothing to rescale, which made it soft.
     let scale = window.window().scale_factor();
@@ -653,6 +687,11 @@ fn show(id: i32, peer: i64, size: i64, shown: Shown) {
     window.set_viewer_has_image(false);
     window.set_viewer_image_width(0.0);
     window.set_viewer_image_height(0.0);
+    window.set_viewer_zoom(1.0);
+    window.set_viewer_pan_x(0.0);
+    window.set_viewer_pan_y(0.0);
+    window.set_viewer_has_prev(prev.is_some());
+    window.set_viewer_has_next(next.is_some());
     window.set_viewer_status(tr!("Loading…").into());
     window.set_viewer_save_text(SharedString::new());
     window.set_viewer_video(false);
