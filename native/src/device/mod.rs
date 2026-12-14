@@ -244,6 +244,8 @@ pub fn attach(ui: &AppWindow) {
     // One pane at a time in glasses/column/small mode; enable glasses UI & remote hints.
     ui.set_device_mode(true);
     ui.set_narrow(mode != Mode::Full);
+    ui.set_focus_zone(nav::ZONE_CHATS);
+    ui.set_focus_top_idx(0);
     ui.set_focus_chat_idx(0);
     ui.set_focus_msg_idx(-1);
     nav::update_hint(ui);

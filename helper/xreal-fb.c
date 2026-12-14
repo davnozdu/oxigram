@@ -423,7 +423,6 @@ static int back_long_fired = 0;
 
 static int temple_pressed = 0;
 static long temple_press_at = 0;
-static long temple_last_press = 0;
 
 static void handle_rc_event(uint16_t code, uint16_t value) {
     const char *keylog = getenv("XREAL_FB_KEYLOG");
@@ -500,7 +499,7 @@ static void poll_rc(int rc_fd) {
  *   short tap + / -   -> nav up / nav down
  *   hold - >= 550 ms  -> nav ok
  *   hold + >= 550 ms  -> nav back
- *   double tap        -> kb (on-screen keyboard)
+ * No double-tap keyboard trigger: fast scrolling must never pop up the keyboard.
  */
 static void poll_temple(int fd) {
     if (fd < 0) return;
@@ -517,15 +516,11 @@ static void poll_temple(int fd) {
         }
         long now = now_ms();
         if (event.value == 1) {
-            if (temple_last_press != 0 && now - temple_last_press <= 350) {
-                temple_last_press = 0;
-                temple_pressed = 0;
-                send_input("kb\n");
-            } else {
-                temple_last_press = now;
-                temple_pressed = event.code;
-                temple_press_at = now;
-            }
+            temple_pressed = event.code;
+            temple_press_at = now;
+        } else if (event.value == 2) {
+            if (event.code == KEY_CODE_UP) send_input("nav up\n");
+            else if (event.code == KEY_CODE_DOWN) send_input("nav down\n");
         } else if (event.value == 0 && temple_pressed == event.code) {
             long held = now - temple_press_at;
             if (held >= 550) {

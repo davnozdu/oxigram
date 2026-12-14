@@ -701,9 +701,13 @@ component ArchiveRow inherits Rectangle {
 // Chat folders as tabs, scrolled sideways by the wheel.
 component FolderTabs inherits Rectangle {
     in property <[FolderTab]> tabs;
+    in property <bool> focused;
     callback pick(int);
     height: max(40px, 40px * Theme.scale);
     clip: true;
+    border-width: root.focused ? 2px : 0px;
+    border-color: root.focused ? Theme.accent : transparent;
+    background: root.focused ? #1d2f44 : transparent;
     function scroll(dy: length) {
         flick.content-x = max(min(0px, flick.width - flick.content-width), min(0px, flick.content-x + dy));
     }
@@ -3482,6 +3486,8 @@ export component AppWindow inherits Window {
     in property <bool> narrow;
     // XREAL: glasses mode (OLED high contrast, remote focus rings, hint bar).
     in-out property <bool> device-mode;
+    in-out property <int> focus-zone: 2;
+    in-out property <int> focus-top-idx: 0;
     in-out property <int> focus-chat-idx: -1;
     in-out property <int> focus-msg-idx: -1;
     in-out property <int> focus-menu-idx: 0;
@@ -4151,7 +4157,9 @@ export component AppWindow inherits Window {
                             width: 36px;
                             height: 36px;
                             border-radius: 18px;
-                            background: burger-touch.has-hover ? Theme.hover : transparent;
+                            background: (root.device-mode && !root.chat-open && root.focus-zone == 0 && root.focus-top-idx == 0) ? Theme.active : burger-touch.has-hover ? Theme.hover : transparent;
+                            border-width: (root.device-mode && !root.chat-open && root.focus-zone == 0 && root.focus-top-idx == 0) ? 2px : 0px;
+                            border-color: Theme.accent;
                             burger-touch := TouchArea {
                                 clicked => {
                                     root.drawer-open = true;
@@ -4202,7 +4210,9 @@ export component AppWindow inherits Window {
                             width: 36px;
                             height: 36px;
                             border-radius: 18px;
-                            background: back-touch.has-hover ? Theme.hover : transparent;
+                            background: (root.device-mode && !root.chat-open && root.focus-zone == 0 && root.focus-top-idx == 0) ? Theme.active : back-touch.has-hover ? Theme.hover : transparent;
+                            border-width: (root.device-mode && !root.chat-open && root.focus-zone == 0 && root.focus-top-idx == 0) ? 2px : 0px;
+                            border-color: Theme.accent;
                             back-touch := TouchArea {
                                 clicked => {
                                     root.toggle-archive();
@@ -4220,8 +4230,8 @@ export component AppWindow inherits Window {
                             height: 34px;
                             border-radius: 17px;
                             background: Theme.input;
-                            border-width: 1px;
-                            border-color: search.has-focus ? Theme.accent : transparent;
+                            border-width: (root.device-mode && !root.chat-open && root.focus-zone == 0 && root.focus-top-idx == 1) ? 2px : 1px;
+                            border-color: (search.has-focus || (root.device-mode && !root.chat-open && root.focus-zone == 0 && root.focus-top-idx == 1)) ? Theme.accent : transparent;
                             if search.text == "": Text {
                                 x: 14px;
                                 height: parent.height;
@@ -4262,6 +4272,7 @@ export component AppWindow inherits Window {
                 }
                 if root.folder-tabs.length > 1 && !root.show-archive && search.text == "": FolderTabs {
                     tabs: root.folder-tabs;
+                    focused: root.device-mode && !root.chat-open && root.focus-zone == 1;
                     pick(index) => {
                         root.pick-folder(index);
                     }
@@ -4280,7 +4291,7 @@ export component AppWindow inherits Window {
                     height: parent.height;
                     for item[index] in root.dialogs: DialogRow {
                         item: item;
-                        focused: root.device-mode && !root.chat-open && index == root.focus-chat-idx;
+                        focused: root.device-mode && !root.chat-open && root.focus-zone == 2 && index == root.focus-chat-idx;
                         init => {
                             if (!item.has-photo) {
                                 root.want-avatar(index);
@@ -4324,7 +4335,7 @@ export component AppWindow inherits Window {
                     }
                     for item[index] in root.dialogs: DialogRow {
                         item: item;
-                        focused: root.device-mode && !root.chat-open && index == root.focus-chat-idx;
+                        focused: root.device-mode && !root.chat-open && root.focus-zone == 2 && index == root.focus-chat-idx;
                         init => {
                             if (!item.has-photo) {
                                 root.want-avatar(index);
