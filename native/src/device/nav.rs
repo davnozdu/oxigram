@@ -138,7 +138,7 @@ pub fn update_hint(ui: &AppWindow) {
                     "OK Поиск (клавиатура)  •  ◄ Боковое меню  •  ▼ К чатам"
                 }
             }
-            ZONE_FOLDERS => "◄► Переключить папку  •  ▲ Меню/Поиск  •  ▼ К чатам",
+            ZONE_FOLDERS => "OK (X) / ◄► Сменить папку  •  ▲ Меню/Поиск  •  ▼ К чатам",
             _ => "▲▼ Чаты (▲ вверх к меню)  •  ◄ Боковое меню  •  OK / ► Открыть  •  Назад Выход",
         }
     };
@@ -339,7 +339,7 @@ fn handle_folders(ui: &AppWindow, action: Action) {
             ui.set_focus_zone(ZONE_TOP);
             ui.set_focus_top_idx(0);
         }
-        Action::Down | Action::Ok => {
+        Action::Down => {
             ui.set_focus_zone(ZONE_CHATS);
             ui.set_focus_chat_idx(0);
             ui.invoke_scroll_dialog_into_view(0);
@@ -347,7 +347,7 @@ fn handle_folders(ui: &AppWindow, action: Action) {
         Action::Left => {
             cycle_folder(ui, -1);
         }
-        Action::Right => {
+        Action::Ok | Action::Right => {
             cycle_folder(ui, 1);
         }
         Action::Menu => {

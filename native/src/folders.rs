@@ -117,7 +117,18 @@ pub fn load() {
     let me = with_app(|app| app.me_id).unwrap_or(0);
     run(async move { chats::folders(tg(), me).await }, |found| {
         let Ok(list) = found else { return };
-        STATE.with(|state| state.borrow_mut().list = list);
+        STATE.with(|state| {
+            let mut s = state.borrow_mut();
+            // XREAL: default to the "Новые" folder on glasses startup when no
+            // other folder was selected yet.
+            #[cfg(feature = "device")]
+            if s.active == 0 {
+                if let Some(f) = list.iter().find(|f| f.title.trim().to_lowercase() == "новые") {
+                    s.active = f.id;
+                }
+            }
+            s.list = list;
+        });
         with_app(|app| app.refresh_dialogs());
     });
 }
