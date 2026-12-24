@@ -335,6 +335,7 @@ export global Theme {
     // XREAL: the glasses' layout (see `device-mode` in AppWindow): posts take
     // the whole width and a picture always fits the screen.
     in-out property <bool> device;
+    in-out property <length> picture-height: 310px;
 }
 
 // SVG-like icons: a path in a 24×24 box.
@@ -1582,7 +1583,7 @@ component MessageView inherits VerticalLayout {
             property <bool> wide: root.m.wide && !self.bare;
             // Otherwise a bubble with pictures is exactly as wide as the
             // pictures; a narrow window scales them down.
-            property <length> mw: self.wide && Theme.device ? min(root.max-bubble - 2 * self.mpad, 310px * root.m.media-w / max(1px, root.m.media-h)) : self.wide ? root.max-bubble - 2 * self.mpad : min(root.m.media-w, root.max-bubble - 2 * self.mpad);
+            property <length> mw: self.wide && Theme.device ? min(root.max-bubble - 2 * self.mpad, Theme.picture-height * root.m.media-w / max(1px, root.m.media-h)) : self.wide ? root.max-bubble - 2 * self.mpad : min(root.m.media-w, root.max-bubble - 2 * self.mpad);
             property <float> k: self.has-media ? self.mw / root.m.media-w : 1;
             property <length> pad-x: self.has-media ? self.mpad + 7px : 11px;
             property <length> mh: root.m.media-h * self.k;
@@ -2525,7 +2526,7 @@ component DrawerItem inherits Rectangle {
     in property <string> text;
     in property <bool> focused;
     callback clicked();
-    height: max(44px, 44px * Theme.scale);
+    height: Theme.device ? 46px : max(44px, 44px * Theme.scale);
     background: root.focused ? Theme.active : touch.has-hover ? Theme.hover : transparent;
     border-width: root.focused ? 2px : 0px;
     border-color: root.focused ? Theme.accent : transparent;
@@ -3608,6 +3609,8 @@ export component AppWindow inherits Window {
     callback reaction-width(length);
     // Look and hotkeys
     in property <string> text-size-label: @tr("Normal");
+    // XREAL: the window size on the glasses, for the side menu.
+    in property <string> window-size-label;
     callback cycle-text-size();
     callback zoom-ui(length);
     callback next-chat(bool);
@@ -4531,7 +4534,7 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         padding-left: 14px;
-                        padding-right: 14px;
+                        padding-right: root.device-mode ? 50px : 14px;
                         spacing: 10px;
                         // XREAL: back to the chat list when the window shows one
                         // pane at a time.
@@ -5517,8 +5520,11 @@ export component AppWindow inherits Window {
                     // depend on its own width.
                     property <length> side: max(12px, (self.width - Theme.column) / 2 + 16px);
                     // Hidden, not removed: functions above reach the composer.
-                    visible: root.chat-can-post;
-                    height: root.chat-can-post ? bar.preferred-height + self.strip : 0;
+                    // XREAL: the shared keyboard sends the message itself, so the bar
+                    // only takes reading room; shown while it holds something.
+                    property <bool> shown: root.chat-can-post && (!root.device-mode || root.bar-mode != "" || composer.text != "");
+                    visible: self.shown;
+                    height: self.shown ? bar.preferred-height + self.strip : 0;
                     Rectangle {
                         y: 0;
                         height: 1px;
@@ -6127,7 +6133,9 @@ export component AppWindow inherits Window {
             }
         }
         VerticalLayout {
-            VerticalLayout {
+            // XREAL: no account and no version there: all the rows have to fit
+            // the small window, and the phone number need not be on show.
+            if !root.device-mode: VerticalLayout {
                 // Only the spacer above the version takes the free height.
                 vertical-stretch: 0;
                 alignment: start;
@@ -6230,15 +6238,19 @@ export component AppWindow inherits Window {
                 focused: root.drawer-open && root.focus-drawer-idx == 3;
             }
             if root.device-mode: DrawerItem {
-                text: @tr("Quit");
+                text: "Размер окна: " + root.window-size-label;
                 focused: root.drawer-open && root.focus-drawer-idx == 4;
+            }
+            if root.device-mode: DrawerItem {
+                text: @tr("Quit");
+                focused: root.drawer-open && root.focus-drawer-idx == 5;
             }
 
             Rectangle {
                 vertical-stretch: 1;
             }
 
-            HorizontalLayout {
+            if !root.device-mode: HorizontalLayout {
                 padding-left: 18px;
                 padding-right: 14px;
                 height: 40px;

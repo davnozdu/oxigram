@@ -76,6 +76,9 @@ pub struct Settings {
     /// Custom UI scale set by Ctrl+wheel; `None` uses `text_size`.
     #[serde(rename = "uiScale")]
     pub ui_scale: Option<f32>,
+    /// XREAL: the window size on the glasses ("compact", "medium", "glasses").
+    #[serde(rename = "deviceWindow")]
+    pub device_window: String,
 }
 
 impl Default for Settings {
@@ -98,6 +101,7 @@ impl Default for Settings {
             player_volume: 1.0,
             player_repeat: "off".to_owned(),
             ui_scale: None,
+            device_window: "medium".to_owned(),
         }
     }
 }

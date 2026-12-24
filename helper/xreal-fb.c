@@ -9,7 +9,9 @@
  *  16  u32 stride   pixels per row
  *  20  u32 x, y     where the picture goes on the panel
  *  28  u32 panel_w, panel_h
- *  36  u32 reserved[7]
+ *  36  u32 scale * 1000
+ *  40  u32 top, bottom  rows changed since the previous frame (seq - 2)
+ *  48  u32 reserved[4]
  *  64  RGB565 pixels
  *
  * Control FIFO (/tmp/xreal-fb.ctl, XREAL_FB_CTL):
@@ -56,7 +58,7 @@
 enum { HEADER = 64, MAGIC = 0x31575447u /* "GTW1" */ };
 
 struct frame_header {
-    uint32_t magic, seq, w, h, stride, x, y, panel_w, panel_h, reserved[7];
+    uint32_t magic, seq, w, h, stride, x, y, panel_w, panel_h, scale, top, bottom, reserved[4];
 };
 
 struct sink {
@@ -67,6 +69,11 @@ struct sink {
     uint32_t origin[2];
     uint32_t size_px[2];
     int shown;
+    /* What each display buffer still lacks: the panel rows to copy, and whether
+     * it holds something else altogether and has to be cleared first. */
+    struct { uint32_t top, bottom; int clear; } stale[OSD_MAX_BUFFERS];
+    uint32_t noted;             /* the frame already counted in `stale` */
+    int flush_top, flush_bottom;
 };
 
 static const char *frame_path(void) {
@@ -131,24 +138,50 @@ static int sink_draw(struct sink *s, struct osd *d) {
     if (HEADER + (size_t)h.stride * h.h * 2 > s->size) return 0;
     if (h.x + h.w > OSD_WIDTH || h.y + h.h > OSD_HEIGHT) return 0;
 
-    uint16_t *dst = osd_pixels(d);
     const uint16_t *src = (const uint16_t *)(s->map + HEADER);
 
-    /* Clear all triple buffers when geometry changes or after resuming from player/kbd. */
-    if (!s->shown || s->origin[0] != h.x || s->origin[1] != h.y || s->size_px[0] != h.w ||
-        s->size_px[1] != h.h) {
-        memset(dst, 0, d->frame_bytes);
-        s->origin[0] = h.x;
-        s->origin[1] = h.y;
-        s->size_px[0] = h.w;
-        s->size_px[1] = h.h;
-        s->shown = 1;
+    /* Another place or size, or something else was on screen meanwhile (the
+     * keyboard, the player): every buffer starts over. */
+    int moved = !s->shown || s->origin[0] != h.x || s->origin[1] != h.y ||
+                s->size_px[0] != h.w || s->size_px[1] != h.h;
+    s->origin[0] = h.x;
+    s->origin[1] = h.y;
+    s->size_px[0] = h.w;
+    s->size_px[1] = h.h;
+    s->shown = 1;
+
+    /* The changed rows are only known relative to the frame just before. */
+    if (moved || h.seq != s->noted) {
+        uint32_t top = h.top, bottom = h.bottom;
+        if (moved || h.seq != s->noted + 2 || top >= bottom || bottom > h.h) {
+            top = 0;
+            bottom = h.h;
+        }
+        for (int i = 0; i < d->num_buffers; i++) {
+            if (moved) s->stale[i].clear = 1;
+            if (s->stale[i].top >= s->stale[i].bottom) {
+                s->stale[i].top = top;
+                s->stale[i].bottom = bottom;
+            } else {
+                if (top < s->stale[i].top) s->stale[i].top = top;
+                if (bottom > s->stale[i].bottom) s->stale[i].bottom = bottom;
+            }
+        }
+        s->noted = h.seq;
     }
 
-    for (uint32_t row = 0; row < h.h; row++) {
+    uint16_t *dst = osd_pixels(d);
+    int now = d->current, clear = s->stale[now].clear;
+    uint32_t from = clear ? 0 : s->stale[now].top;
+    uint32_t to = clear ? h.h : s->stale[now].bottom;
+    if (to > h.h) to = h.h;
+    if (clear) memset(dst, 0, d->frame_bytes);
+    for (uint32_t row = from; row < to; row++) {
         uint16_t *drow = dst + (size_t)(h.y + row) * OSD_WIDTH + h.x;
         memcpy(drow, src + (size_t)row * h.stride, (size_t)h.w * 2);
     }
+    s->flush_top = clear ? 0 : (int)(h.y + from);
+    s->flush_bottom = clear ? d->height : (int)(h.y + to);
     /* The client may have started the next frame during the copy: leave `last`
      * alone and take the frame again rather than present a torn picture. */
     uint32_t seq_after;
@@ -156,6 +189,8 @@ static int sink_draw(struct sink *s, struct osd *d) {
     memcpy(&seq_after, s->map + 4, sizeof(seq_after));
     if (seq_after != h.seq) return 0;
     s->last = h.seq;
+    s->stale[now].top = s->stale[now].bottom = 0;
+    s->stale[now].clear = 0;
     return 1;
 }
 
@@ -653,7 +688,7 @@ int main(void) {
             }
         }
         if (sink_draw(&sink, &display)) {
-            if (osd_present(&display) != 0) {
+            if (osd_present_rows(&display, sink.flush_top, sink.flush_bottom) != 0) {
                 fprintf(stderr, "xreal-fb: submit failed\n");
                 break;
             }

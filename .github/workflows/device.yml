@@ -56,6 +56,8 @@ jobs:
           # No fontconfig headers in a musl build, no libfontconfig on the
           # glasses: the dlopen flavour is a no-op at runtime there.
           RUST_FONTCONFIG_DLOPEN: "1"
+          # Upstream optimises for size; here the CPU draws every pixel.
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"
         run: |
           chmod +x tools/zig-cc tools/rustlld
           cargo build --release --target aarch64-unknown-linux-musl \

@@ -219,9 +219,9 @@ pub fn update_hint(ui: &AppWindow) {
         if ui.global::<Player>().get_state() == 2 {
             "▲▼ Читать  •  ◄► Перемотка  •  OK Пауза  •  Назад К чатам"
         } else if ui.get_chat_can_post() {
-            "▲▼ Читать  •  OK Открыть  •  ► Написать  •  Долгий Назад Следующий чат  •  Назад К чатам"
+            "▲▼ Читать  •  OK Открыть  •  ► Написать  •  Назад К чатам"
         } else {
-            "▲▼ Читать  •  OK Фото / видео  •  ► Следующий канал  •  Назад К чатам"
+            "▲▼ Читать  •  OK Фото, видео  •  ► Дальше  •  Назад К чатам"
         }
     } else {
         match ui.get_focus_zone() {
@@ -229,7 +229,7 @@ pub fn update_hint(ui: &AppWindow) {
             ZONE_TOP => "OK Найти чат  •  ◄ Меню  •  ▼ К чатам",
             ZONE_FOLDERS => "◄► Папка  •  ▲ Поиск  •  ▼ К чатам",
             _ if !ui.get_device_filter().is_empty() => "▲▼ Чаты  •  OK Открыть  •  Назад Сбросить поиск",
-            _ => "▲▼ Чаты  •  OK Открыть  •  ◄ Меню  •  Долгий Назад Папка  •  Назад Выход",
+            _ => "▲▼ Чаты  •  OK Открыть  •  ◄ Меню  •  Назад Выход",
         }
     };
     if ui.get_device_hint() != text {
@@ -300,14 +300,16 @@ fn handle_menu(ui: &AppWindow, action: Action) {
 
 fn handle_drawer(ui: &AppWindow, action: Action) {
     // The device's DrawerItem rows in app.slint, top to bottom:
-    // 0 Saved Messages, 1 Archive, 2 Refresh chats, 3 Text size, 4 Quit.
-    const ITEMS: i32 = 5;
+    // 0 Saved Messages, 1 Archive, 2 Refresh chats, 3 Text size,
+    // 4 window size, 5 Quit.
+    const ITEMS: i32 = 6;
     let cur = ui.get_focus_drawer_idx().clamp(0, ITEMS - 1);
     match action {
         Action::Up => ui.set_focus_drawer_idx((cur - 1).max(0)),
         Action::Down => ui.set_focus_drawer_idx((cur + 1).min(ITEMS - 1)),
         // Stays open: the size is judged by looking at it.
         Action::Ok if cur == 3 => ui.invoke_cycle_text_size(),
+        Action::Ok if cur == 4 => super::cycle_window(ui),
         Action::Ok => {
             ui.set_drawer_open(false);
             match cur {

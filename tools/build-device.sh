@@ -23,6 +23,8 @@ export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$ROOT/tools/rustlld"
 # No fontconfig headers in a musl cross build; the dlopen flavour is asked for in
 # native/Cargo.toml, this is the belt for the sys crate's own build script.
 export RUST_FONTCONFIG_DLOPEN=1
+# Upstream optimises for size; here the CPU draws every pixel.
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=3
 
 if [ "$WHAT" = all ] || [ "$WHAT" = client ]; then
     echo "== oxigram-native (device)"

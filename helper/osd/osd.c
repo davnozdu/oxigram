@@ -173,12 +173,21 @@ void osd_init_headless(struct osd *d, void *buf, int width, int height, int rgb5
 }
 
 int osd_present(struct osd *d) {
+    return osd_present_rows(d, 0, d->height);
+}
+
+int osd_present_rows(struct osd *d, int top, int bottom) {
     if (d->headless) return 0;
     struct display_frame *frame = &d->frames[d->current];
     if (d->cached_pixels[d->current]) {
         int rc = -1;
-        if (d->flush_cache) rc = d->flush_cache(frame->phys_addr, d->cached_pixels[d->current], d->frame_bytes);
-        if (rc != 0 && d->flush_cache_pa) rc = d->flush_cache_pa(frame->phys_addr, d->frame_bytes);
+        /* A row is a whole number of cache lines (3840 or 7680 bytes). */
+        uint32_t row = (uint32_t)d->width * (d->rgb565 ? 2u : 4u);
+        uint32_t offset = (uint32_t)top * row, bytes = (uint32_t)(bottom - top) * row;
+        uint8_t *pixels = (uint8_t *)d->cached_pixels[d->current] + offset;
+        if (bytes == 0) rc = 0;
+        else if (d->flush_cache) rc = d->flush_cache(frame->phys_addr + offset, pixels, bytes);
+        if (rc != 0 && d->flush_cache_pa) rc = d->flush_cache_pa(frame->phys_addr + offset, bytes);
     }
     int left = d->send(0, frame);
     int right = d->send(1, frame);

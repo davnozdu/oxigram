@@ -42,9 +42,17 @@ covers:
 | Mode | Logical | Physical | Placement on 1920x1080 |
 |---|---|---|---|
 | `full` | 960x540 | 1920x1080 | whole panel, list + chat |
-| `glasses` (set by `start.sh`) | 800x480 | 1600x960 | centred, one pane, hint bar at the bottom |
+| `medium` (default) | 560x420 | 1120x840 | centred, one pane, hint bar at the bottom |
+| `compact` | 480x360 | 960x720 | the same, smaller |
+| `glasses` | 800x480 | 1600x960 | the same, most of the panel |
 | `column` | 720x540 | 1440x1080 | centred, 240 px black margins |
 | `small` | 640x405 | 1280x810 | centred, out of the way |
+
+The size is picked in the side menu ("Размер окна": compact, medium, glasses),
+applied at once and kept in the settings as `deviceWindow`; the message field
+shows only while it holds something, since the shared keyboard sends by itself; `XREAL_TG_MODE`
+forces one. The panel is about 34 pixels per degree, so the default is some 33
+degrees wide: a line is read without looking at the edges of the lenses.
 
 Text size inside the mode is upstream's own "Размер текста" setting
 (`scale()` in `settings.rs`) multiplied by `XREAL_TG_TEXT` (default 1.25): the
@@ -75,6 +83,9 @@ its `oxigram-native-aarch64-musl` artifact.
 The Rust process renders into an RGB565 buffer and writes it to
 `/tmp/xreal-tg.fb` (header: magic, sequence, size, stride, origin; a frame is
 published with an even sequence, so the reader never shows a torn image).
+The header also names the rows that changed, and only those are written, copied
+and flushed (the helper keeps what each of its buffers still lacks). The client
+is built with `opt-level=3`, not upstream's `s`: the CPU draws every pixel.
 `helper/xreal-fb` maps that file and blits the rows into the OSD layer at the
 origin the header gives — that is the only process that touches
 `libdisplayservice`, and it runs a plain `dlopen`, so the Rust side stays a

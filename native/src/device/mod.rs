@@ -59,7 +59,12 @@ type Job = Box<dyn FnOnce() + Send>;
 /// How much of the panel the interface covers.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
-    /// Glasses-adapted safe area (1600x960 centered on 1920x1080, single pane).
+    /// The default: a third of the panel around the centre of the view, so a line
+    /// is read without moving the eyes to the blurred edges of the lens.
+    Medium,
+    /// Smaller still, for those who want it like a phone in the hand.
+    Compact,
+    /// Most of the panel (1600x960), single pane.
     Glasses,
     /// The whole panel: chat list and conversation side by side.
     Full,
@@ -73,6 +78,8 @@ impl Mode {
     /// Logical (layout) size. Physical = logical * 2.
     fn logical(self) -> (u32, u32) {
         match self {
+            Mode::Medium => (560, 420),
+            Mode::Compact => (480, 360),
             Mode::Glasses => (800, 480),
             Mode::Full => (PANEL_W / 2, PANEL_H / 2),
             Mode::Column => (720, 540),
@@ -80,16 +87,29 @@ impl Mode {
         }
     }
 
-    /// Where the picture lands on the panel.
-    fn origin(self) -> (u32, u32) {
-        let (w, h) = self.logical();
-        let x = (PANEL_W - w * 2) / 2;
-        let y = (PANEL_H - h * 2) / 2;
-        (x, y)
+    /// The next size offered by the side menu.
+    fn next(self) -> Self {
+        match self {
+            Mode::Compact => Mode::Medium,
+            Mode::Medium => Mode::Glasses,
+            _ => Mode::Compact,
+        }
+    }
+
+    /// The name of the size in the side menu.
+    fn label(self) -> &'static str {
+        match self {
+            Mode::Compact => "маленькое",
+            Mode::Medium => "среднее",
+            Mode::Glasses => "большое",
+            _ => "особое",
+        }
     }
 
     fn from_name(name: &str) -> Option<Self> {
         match name {
+            "medium" => Some(Mode::Medium),
+            "compact" => Some(Mode::Compact),
             "glasses" | "очки" => Some(Mode::Glasses),
             "full" | "полный" => Some(Mode::Full),
             "small" | "маленькое" => Some(Mode::Small),
@@ -100,6 +120,8 @@ impl Mode {
 
     pub fn name(self) -> &'static str {
         match self {
+            Mode::Medium => "medium",
+            Mode::Compact => "compact",
             Mode::Glasses => "glasses",
             Mode::Full => "full",
             Mode::Column => "column",
@@ -108,11 +130,63 @@ impl Mode {
     }
 }
 
-/// `XREAL_TG_MODE=glasses|column|full|small` chooses the layout; default is
-/// `glasses` (1600x960 centered safe area, single pane, remote-first).
-pub fn mode() -> Mode {
-    let wanted = std::env::var("XREAL_TG_MODE").ok();
-    selected(wanted.as_deref())
+/// `XREAL_TG_MODE=medium|compact|glasses|column|full|small` forces a layout;
+/// otherwise the size picked in the side menu, `medium` until one is picked.
+fn mode() -> Mode {
+    let forced = std::env::var("XREAL_TG_MODE").ok().and_then(|name| Mode::from_name(&name));
+    forced.unwrap_or_else(|| selected(Some(&crate::settings::Settings::load().device_window)))
+}
+
+thread_local! {
+    static MODE: std::cell::Cell<Mode> = const { std::cell::Cell::new(Mode::Medium) };
+}
+
+/// The most room a channel picture gets, in logical pixels: the window without
+/// the margins, the chat header, the hint bar and a few lines of its text.
+pub fn picture_box() -> (f32, f32) {
+    let (w, h) = MODE.with(|m| m.get()).logical();
+    (w as f32 - 40.0, h as f32 - 170.0)
+}
+
+/// "Размер окна" in the side menu: applied at once and remembered.
+pub fn cycle_window(ui: &AppWindow) {
+    let next = MODE.with(|m| m.get()).next();
+    crate::with_app(|app| {
+        app.settings.device_window = next.name().to_owned();
+        app.settings.save();
+    });
+    apply_mode(ui, next);
+}
+
+/// Resizes the window to the mode; the picture is always centred on the panel.
+fn apply_mode(ui: &AppWindow, mode: Mode) -> (f32, u32, u32) {
+    MODE.with(|m| m.set(mode));
+    // Full covers the panel, so its logical size follows from the scale; the
+    // other modes keep their fixed 2x layout and ignore the zoom.
+    let (scale, w, h) = match mode {
+        Mode::Full => {
+            let scale = SCALE * zoom();
+            (scale, (PANEL_W as f32 / scale) as u32, (PANEL_H as f32 / scale) as u32)
+        }
+        _ => {
+            let (w, h) = mode.logical();
+            (SCALE, w, h)
+        }
+    };
+    if let Some(window) = WINDOW.with(|w| w.borrow().clone()) {
+        // The scale factor is what makes the glyphs 2x; it has to be set before
+        // the size, because the size is converted to physical pixels with it.
+        window
+            .window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
+        window.set_size(WindowSize::Logical(LogicalSize::new(w as f32, h as f32)));
+    }
+    ui.global::<crate::Theme>().set_picture_height(picture_box().1);
+    ui.set_window_size_label(mode.label().into());
+    // One pane at a time everywhere but on the whole panel.
+    ui.set_narrow(mode != Mode::Full);
+    repaint_all();
+    (scale, (w as f32 * scale) as u32, (h as f32 * scale) as u32)
 }
 
 /// Extra text scale on top of the 2x layout: `XREAL_TG_TEXT`, default 1.15.
@@ -147,7 +221,7 @@ pub fn stream_video(peer_id: i64, message_id: i32) {
 }
 
 fn selected(name: Option<&str>) -> Mode {
-    name.and_then(Mode::from_name).unwrap_or(Mode::Glasses)
+    name.and_then(Mode::from_name).unwrap_or(Mode::Medium)
 }
 
 struct Device {
@@ -207,38 +281,8 @@ pub fn install() {
 /// reader. Called from `main` after `AppWindow::new`.
 pub fn attach(ui: &AppWindow) {
     let mode = mode();
-    // Full covers the panel, so its logical size follows from the scale; the
-    // other modes keep their fixed 2x layout and ignore the zoom.
-    let (scale, w, h) = match mode {
-        Mode::Full => {
-            let scale = SCALE * zoom();
-            (
-                scale,
-                (PANEL_W as f32 / scale) as u32,
-                (PANEL_H as f32 / scale) as u32,
-            )
-        }
-        _ => {
-            let (w, h) = mode.logical();
-            (SCALE, w, h)
-        }
-    };
-    let window = WINDOW.with(|w| w.borrow().clone());
-    let Some(window) = window else { return };
-
-    // The scale factor is what makes the glyphs 2x; it has to be set before the
-    // size, because the size is converted to physical pixels with it.
-    window
-        .window()
-        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
-    window.set_size(WindowSize::Logical(LogicalSize::new(w as f32, h as f32)));
-
-    screen::init(
-        (w as f32 * scale) as u32,
-        (h as f32 * scale) as u32,
-        mode.origin(),
-        scale,
-    );
+    let (scale, w, h) = apply_mode(ui, mode);
+    screen::init(w, h, scale);
     input::start(ui.as_weak());
     // The keyboard is a request, not a focus effect: it draws into the OSD layer
     // and grabs event0, so a field that merely takes focus must not summon it.
@@ -248,21 +292,12 @@ pub fn attach(ui: &AppWindow) {
     // One pane at a time in glasses/column/small mode; enable glasses UI & remote hints.
     ui.set_device_mode(true);
     ui.global::<crate::Theme>().set_device(true);
-    ui.set_narrow(mode != Mode::Full);
     ui.set_focus_zone(nav::ZONE_CHATS);
     ui.set_focus_top_idx(0);
     ui.set_focus_chat_idx(0);
     ui.set_focus_msg_idx(-1);
     nav::update_hint(ui);
-    eprintln!(
-        "xreal: mode {} — {}x{} physical at {},{}, scale {}",
-        mode.name(),
-        (w as f32 * scale) as u32,
-        (h as f32 * scale) as u32,
-        mode.origin().0,
-        mode.origin().1,
-        scale
-    );
+    eprintln!("xreal: mode {} - {w}x{h} physical, scale {scale}", mode.name());
 }
 
 fn run() -> Result<(), PlatformError> {
@@ -338,17 +373,22 @@ fn draw(window: &MinimalSoftwareWindow) -> bool {
         if full {
             window.request_redraw();
         }
+        let mut rows = (0, h);
         let redrawn = window.draw_if_needed(|renderer| {
             if full {
                 renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
             }
-            renderer.render(&mut buffer, w as usize);
+            let region = renderer.render(&mut buffer, w as usize);
+            if !full {
+                let top = region.bounding_box_origin().y.max(0) as u32;
+                rows = (top.min(h), (top + region.bounding_box_size().height).min(h));
+            }
             if full {
                 renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
             }
         });
         if redrawn {
-            screen::publish(&buffer, w, h);
+            screen::publish(&buffer, w, h, rows);
         }
         redrawn
     })

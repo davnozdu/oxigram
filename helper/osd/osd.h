@@ -53,6 +53,8 @@ int osd_open(struct osd *d, int rgb565);
 void osd_init_headless(struct osd *d, void *buf, int width, int height, int rgb565);
 void osd_close(struct osd *d);
 int osd_present(struct osd *d);
+/* То же, но процессор менял в этом буфере только строки top..bottom-1. */
+int osd_present_rows(struct osd *d, int top, int bottom);
 void osd_fill(struct osd *d, int x, int y, int width, int height, uint8_t shade);
 void osd_text(struct osd *d, int x, int y, const char *text, int scale, int max_chars);
 /* RGB-заливка (внутри приводится к формату слоя). */

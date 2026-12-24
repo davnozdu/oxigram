@@ -14,8 +14,7 @@ set -u
 
 DIR=/usrdata/opt/packages/telegram
 export OXIGRAM_HOME=${OXIGRAM_HOME:-$DIR/home}
-# Glasses-adapted centered safe area (1600x960 physical, single pane, remote nav).
-export XREAL_TG_MODE=${XREAL_TG_MODE:-glasses}
+# The window size is picked in the side menu; XREAL_TG_MODE would force one.
 export XREAL_TG_TEXT=${XREAL_TG_TEXT:-1.15}
 export XREAL_TG_ZOOM=${XREAL_TG_ZOOM:-1.0}
 export XREAL_TG_FB=${XREAL_TG_FB:-/tmp/xreal-tg.fb}

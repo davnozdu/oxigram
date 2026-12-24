@@ -468,11 +468,15 @@ fn request(id: i32) {
         let mut scale = app.ui.upgrade().map_or(1.0, |ui| ui.window().scale_factor());
         if wide && !layout.sticker && !layout.round {
             // XREAL: the size `mw` in app.slint gives it, so nothing is rescaled.
-            scale *= if cfg!(feature = "device") {
-                (760.0 / layout.w).min(310.0 / layout.h)
-            } else {
-                WIDE_SCALE
-            };
+            #[cfg(feature = "device")]
+            {
+                let (box_w, box_h) = crate::device::picture_box();
+                scale *= (box_w / layout.w).min(box_h / layout.h);
+            }
+            #[cfg(not(feature = "device"))]
+            {
+                scale *= WIDE_SCALE;
+            }
         }
         app.thumbs.loading.insert(id);
         Some(Job {
@@ -788,7 +792,15 @@ fn show(id: i32, peer: i64, size: i64, shown: Shown) {
             let pixels = tokio::task::spawn_blocking(move || {
                 let picture = crate::pictures::open_image(&decode).ok()?;
                 // Never larger than the window: a 4K original costs 30 MB.
-                let picture = if picture.width() > w || picture.height() > h {
+                // XREAL: a small one is enlarged, smoothly and at most 2.5 times:
+                // full screen must not be smaller than the same picture in the chat.
+                let (w, h) = if cfg!(feature = "device") {
+                    (w.min(picture.width() * 5 / 2), h.min(picture.height() * 5 / 2))
+                } else {
+                    (w, h)
+                };
+                let grow = cfg!(feature = "device") && picture.width() < w && picture.height() < h;
+                let picture = if grow || picture.width() > w || picture.height() > h {
                     picture.resize(w, h, image::imageops::FilterType::Triangle)
                 } else {
                     picture
