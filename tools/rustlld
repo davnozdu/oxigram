@@ -13,7 +13,8 @@ rustc invokes this wrapper with driver-style arguments (`-Wl,-z,relro`,
   - `-Wl,a,b` -> `a b`;
   - `-nostartfiles`, `-nodefaultlibs`, `-no-pie` are driver-only and dropped,
     because rustc already passes the crt objects explicitly;
-  - `--fix-cortex-a53-843419` is a binutils workaround lld rejects.
+  - `--fix-cortex-a53-843419` is a binutils workaround lld rejects
+    (`-mfix-cortex-a53-843419` since Rust 1.101).
 
 The shim directory exists for `-ldl`: musl has no libdl (dlopen is in libc) but a
 crate asks for it, and an empty archive satisfies the linker.
@@ -25,7 +26,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SHIM = ROOT / "build" / "shim"
-DROP = {"-nostartfiles", "-nodefaultlibs", "-no-pie", "--fix-cortex-a53-843419"}
+DROP = {"-nostartfiles", "-nodefaultlibs", "-no-pie", "--fix-cortex-a53-843419",
+        "-mfix-cortex-a53-843419"}
 
 
 def toolchain() -> tuple[str, str]:
