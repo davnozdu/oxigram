@@ -1,0 +1,6 @@
+Twemoji.Mozilla.ttf - https://github.com/mozilla/twemoji-colr, release v0.7.0.
+
+The emoji artwork is Twemoji, copyright Twitter, Inc and other contributors,
+licensed under CC-BY 4.0: https://creativecommons.org/licenses/by/4.0/
+The font build scripts are copyright Mozilla Foundation, Apache License 2.0.
+The font file is unmodified.

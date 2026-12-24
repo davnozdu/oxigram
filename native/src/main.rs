@@ -725,6 +725,8 @@ fn show_state(result: Result<UiState, UiError>) {
         signin::left_qr();
     }
     ui.set_stage(stage.into());
+    #[cfg(feature = "device")]
+    device::nav::update_hint(&ui);
 }
 
 // ---- Dialog list ---------------------------------------------------------
@@ -1310,6 +1312,9 @@ fn open_chat_internal(peer: i64, target: Option<i32>, record_history: bool) {
         );
     }
     // Opening a chat reads it, as in the official apps.
+    // XREAL: XREAL_TG_NOREAD keeps a test run from touching the account.
+    #[cfg(feature = "device")]
+    let unread = unread && std::env::var_os("XREAL_TG_NOREAD").is_none();
     if unread {
         mark_read(peer);
     }
@@ -1587,9 +1592,16 @@ impl App {
             // Search shows the first 30 chats, as the WebView build does.
             .take(if needle.is_empty() { usize::MAX } else { 30 })
             .collect();
+        #[cfg(feature = "device")]
+        let before = std::mem::take(&mut self.shown);
         self.shown = rows.iter().map(|d| d.id).collect();
         let items: Vec<DialogItem> = rows.into_iter().map(|d| self.dialog_item(d)).collect();
         self.dialog_model.set_vec(items);
+        // XREAL: the remote's focus stays on its chat when the list reorders.
+        #[cfg(feature = "device")]
+        if let Some(ui) = self.ui.upgrade() {
+            device::nav::dialogs_changed(&ui, &before, &self.shown);
+        }
         if let Some(ui) = self.ui.upgrade() {
             self.show_chat_rights(&ui);
         }
@@ -1789,11 +1801,21 @@ impl App {
         self.messages = rows;
         let items: Vec<MessageItem> = (0..self.messages.len()).map(|i| self.item(i)).collect();
         self.message_model.set_vec(items);
+        // XREAL: the fresh page replaces the cached one while the user may
+        // already be reading; do not throw them back to where the chat opened.
+        #[cfg(feature = "device")]
+        if let Some(ui) = self.ui.upgrade()
+            && device::nav::keep_reading(&ui, |id| self.messages.iter().position(|m| m.id == id))
+        {
+            return;
+        }
         if let Some(ui) = self.ui.upgrade() {
             if let Some(after) = jump_after
                 && let Some(index) = self.messages.iter().position(|m| m.id > after)
             {
                 let head = self.album(index).start;
+                #[cfg(feature = "device")]
+                device::nav::focus_at(&ui, head as i32, self.messages[head].id);
                 ui.invoke_jump_to(head as i32, self.messages[head].id);
             } else {
                 ui.invoke_scroll_to_bottom();
@@ -1817,6 +1839,11 @@ impl App {
         }
         // The first message shown before may lose its date pill or name.
         self.refresh_row(count);
+        // XREAL: the focused message moved down by the rows put above it.
+        #[cfg(feature = "device")]
+        if let Some(ui) = self.ui.upgrade() {
+            device::nav::rows_prepended(&ui, count as i32);
+        }
     }
 
     /// A message sent from here or arriving live in the open chat.
@@ -1838,7 +1865,12 @@ impl App {
         // album arrives one message at a time and its bubble grows).
         let same_album = row.grouped_id.is_some()
             && self.messages.last().is_some_and(|last| last.grouped_id == row.grouped_id);
+        #[cfg(not(feature = "device"))]
         let stick = self.ui.upgrade().is_some_and(|ui| ui.get_stick_bottom()) || row.outgoing || same_album;
+        // XREAL: a new post must not pull the page away from under a reader;
+        // the remote's "down" goes on to it.
+        #[cfg(feature = "device")]
+        let stick = row.outgoing || (same_album && self.ui.upgrade().is_some_and(|ui| ui.get_stick_bottom()));
         self.messages.push(row);
         let index = self.messages.len() - 1;
         self.message_model.push(self.item(index));
@@ -1867,6 +1899,10 @@ impl App {
             removed = true;
         }
         self.selected.retain(|id| !ids.contains(id));
+        #[cfg(feature = "device")]
+        if removed && let Some(ui) = self.ui.upgrade() {
+            device::nav::rows_removed(&ui, |id| self.messages.iter().position(|m| m.id == id));
+        }
         if removed && stick && let Some(ui) = self.ui.upgrade() {
             ui.invoke_scroll_to_bottom();
         }

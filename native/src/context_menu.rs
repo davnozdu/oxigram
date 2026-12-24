@@ -52,7 +52,31 @@ fn separator() -> MenuEntry {
     entry("-", "", "")
 }
 
+/// XREAL: actions that end in a window or a clipboard the glasses do not have.
+#[cfg(feature = "device")]
+fn usable(items: Vec<MenuEntry>) -> Vec<MenuEntry> {
+    let mut kept: Vec<MenuEntry> = items
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e.id.as_str(),
+                "open" | "pin" | "read" | "unread" | "archive" | "mute" | "clear" | "delete" | "reply" | "-"
+            )
+        })
+        .collect();
+    while kept.first().is_some_and(|e| e.id == "-") {
+        kept.remove(0);
+    }
+    kept
+}
+
 pub(crate) fn show(items: Vec<MenuEntry>, target: MenuTarget, x: f32, y: f32) {
+    #[cfg(feature = "device")]
+    let items = usable(items);
+    #[cfg(feature = "device")]
+    if items.is_empty() {
+        return;
+    }
     with_app(|app| {
         app.menu_target = Some(target);
         if let Some(ui) = app.ui.upgrade() {

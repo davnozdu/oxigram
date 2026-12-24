@@ -30,7 +30,7 @@ fn ctl_path() -> String {
 
 /// How long the keyboard may stay on screen before we give up. The keyboard
 /// itself has no timeout: it waits for a button.
-const PATIENCE: Duration = Duration::from_secs(180);
+const PATIENCE: Duration = Duration::from_secs(30 * 60);
 
 /// Brings the keyboard up and returns what was typed. `None` when the user
 /// cancelled, or when the helper is not running.

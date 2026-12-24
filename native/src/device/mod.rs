@@ -19,7 +19,7 @@
 
 mod input;
 mod keyboard;
-mod nav;
+pub(crate) mod nav;
 mod screen;
 mod stream;
 
@@ -45,6 +45,9 @@ const SCALE: f32 = 2.0;
 /// Repaint rate cap; the software renderer only draws what is dirty, so this is
 /// a poll rate rather than a frame rate.
 const FRAME: Duration = Duration::from_millis(16);
+
+/// The longest sleep with nothing on screen moving.
+const IDLE: Duration = Duration::from_millis(250);
 
 thread_local! {
     static WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
@@ -168,6 +171,7 @@ impl Platform for Device {
 }
 
 thread_local! {
+    static REPAINT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     static QUIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static BUFFER: RefCell<Vec<Rgb565Pixel>> = const { RefCell::new(Vec::new()) };
 }
@@ -243,6 +247,7 @@ pub fn attach(ui: &AppWindow) {
     ui.global::<crate::DeviceKeyboard>().on_want(|| {});
     // One pane at a time in glasses/column/small mode; enable glasses UI & remote hints.
     ui.set_device_mode(true);
+    ui.global::<crate::Theme>().set_device(true);
     ui.set_narrow(mode != Mode::Full);
     ui.set_focus_zone(nav::ZONE_CHATS);
     ui.set_focus_top_idx(0);
@@ -265,8 +270,8 @@ fn run() -> Result<(), PlatformError> {
     let Some(receiver) = receiver else {
         return Err(PlatformError::Other("no event loop receiver".into()));
     };
-    let mut last = Instant::now();
     loop {
+        let started = Instant::now();
         // Jobs posted from other threads (downloads, input) run here, on the
         // UI thread, before anything is drawn.
         loop {
@@ -284,20 +289,36 @@ fn run() -> Result<(), PlatformError> {
             return Ok(());
         }
 
+        // The hint follows whatever changed: keys, downloads, the player.
+        if let Some(ui) = crate::ui() {
+            nav::update_hint(&ui);
+        }
+        let mut animating = false;
         if let Some(window) = WINDOW.with(|w| w.borrow().clone()) {
-            let drawn = draw(&window);
-            let _ = drawn;
+            draw(&window);
+            animating = window.has_active_animations();
         }
 
-        let elapsed = last.elapsed();
-        last = Instant::now();
-        let wait = FRAME.saturating_sub(elapsed);
+        // Frame pace while something moves; otherwise sleep until the next Slint
+        // timer. Jobs (network, keys) wake the channel at once either way.
+        let next = if animating {
+            FRAME
+        } else {
+            slint::platform::duration_until_next_timer_update().unwrap_or(IDLE).clamp(FRAME, IDLE)
+        };
+        let wait = next.saturating_sub(started.elapsed());
         match receiver.recv_timeout(wait) {
             Ok(job) => job(),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
         }
     }
+}
+
+/// The next frame is drawn whole: the screen changes completely anyway, and
+/// nothing of the previous one can stay behind.
+pub fn repaint_all() {
+    REPAINT.with(|r| r.set(true));
 }
 
 /// Renders whatever is dirty into the persistent buffer and publishes it.
@@ -313,8 +334,18 @@ fn draw(window: &MinimalSoftwareWindow) -> bool {
         if buffer.len() != need {
             buffer.resize(need, Rgb565Pixel(0));
         }
+        let full = REPAINT.with(|r| r.replace(false));
+        if full {
+            window.request_redraw();
+        }
         let redrawn = window.draw_if_needed(|renderer| {
+            if full {
+                renderer.set_repaint_buffer_type(RepaintBufferType::NewBuffer);
+            }
             renderer.render(&mut buffer, w as usize);
+            if full {
+                renderer.set_repaint_buffer_type(RepaintBufferType::ReusedBuffer);
+            }
         });
         if redrawn {
             screen::publish(&buffer, w, h);

@@ -25,7 +25,7 @@
  *     injection from xreal_rc_glass.
  *   - Translates events into semantic navigation lines on /tmp/xreal-tg.keys:
  *       nav up | nav down | nav left | nav right
- *       nav ok | nav ok_long | nav back | nav menu | kb
+ *       nav ok | nav ok_long | nav back | nav menu | nav next | kb
  */
 
 #include <arpa/inet.h>
@@ -149,6 +149,12 @@ static int sink_draw(struct sink *s, struct osd *d) {
         uint16_t *drow = dst + (size_t)(h.y + row) * OSD_WIDTH + h.x;
         memcpy(drow, src + (size_t)row * h.stride, (size_t)h.w * 2);
     }
+    /* The client may have started the next frame during the copy: leave `last`
+     * alone and take the frame again rather than present a torn picture. */
+    uint32_t seq_after;
+    __sync_synchronize();
+    memcpy(&seq_after, s->map + 4, sizeof(seq_after));
+    if (seq_after != h.seq) return 0;
     s->last = h.seq;
     return 1;
 }
@@ -294,6 +300,8 @@ static void blank_all(struct osd *d, uint16_t background) {
     }
 }
 
+static volatile sig_atomic_t running = 1;
+
 /* ---- keyboard handoff ---- */
 
 static void run_keyboard(struct osd *d, struct sink *sink, int *temple_fd, int *rc_fd,
@@ -381,11 +389,14 @@ static void run_player(struct osd *d, struct sink *sink, int *temple_fd, int *rc
     }
 
     /* Restore OSD and input for Telegram. */
-    if (osd_open(d, 1) != 0) {
+    int opened = -1;
+    for (int i = 0; i < 20 && running && (opened = osd_open(d, 1)) != 0; i++) usleep(100 * 1000);
+    if (opened != 0) {
         fprintf(stderr, "xreal-fb: failed to reopen OSD after player\n");
-    } else {
-        blank_all(d, 0x0000);
+        running = 0;
+        return;
     }
+    blank_all(d, 0x0000);
     set_active_flag(1);
     *temple_fd = keys_open();
     if (*temple_fd >= 0) keys_grab(*temple_fd);
@@ -395,8 +406,6 @@ static void run_player(struct osd *d, struct sink *sink, int *temple_fd, int *rc
 }
 
 /* ---- input translation ---- */
-
-static volatile sig_atomic_t running = 1;
 
 static void send_input(const char *command) {
     const char *path = getenv("XREAL_TG_IN");
@@ -414,58 +423,73 @@ static long now_ms(void) {
     return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-/* Timing state for OK long-press, Back vs 2x-Back (Menu), and temple buttons. */
+/* ---- buttons ----
+ *
+ * The remote (UDP) and the temples (event0) end up in the same place:
+ *
+ *   + / -  or D-pad     up / down; held: repeats
+ *   X      or OK        tap: OK          held 550 ms: message / chat menu
+ *   ALT    or Back      tap: back        held 650 ms: next unread chat / folder
+ *                       double tap: side menu
+ *
+ * The temple keys have no autorepeat of their own (EV_REP is not set on
+ * gpio-keys), so holding + or - is repeated here.
+ */
+enum { OK_HOLD_MS = 550, BACK_HOLD_MS = 650, DOUBLE_MS = 220, REPEAT_DELAY_MS = 450, REPEAT_MS = 160 };
+
 static long ok_press_at = 0;
 static int ok_long_fired = 0;
 static long back_press_at = 0;
 static long pending_back_at = 0;
 static int back_long_fired = 0;
 
-static int temple_pressed = 0;
-static long temple_press_at = 0;
+static int temple_held = 0;     /* KEY_CODE_UP / KEY_CODE_DOWN while down */
+static long temple_next_at = 0; /* when the next repeat is due */
 
-static void handle_rc_event(uint16_t code, uint16_t value) {
+/* Forget half-finished presses: the player or the keyboard had the buttons. */
+static void input_reset(void) {
+    ok_press_at = back_press_at = pending_back_at = 0;
+    ok_long_fired = back_long_fired = 0;
+    temple_held = 0;
+}
+
+static int keylog_on(void) {
     const char *keylog = getenv("XREAL_FB_KEYLOG");
-    if (keylog && *keylog) {
-        printf("rc: code=0x%x(%u) value=%u\n", code, code, value);
-    }
+    return keylog && *keylog && strcmp(keylog, "0") != 0;
+}
+
+static void handle_key(uint16_t code, uint16_t value) {
     long now = now_ms();
+    int down = value == 1 || value == 2;
 
     switch (code) {
         case RC_UP:
-            if (value == 1 || value == 2) send_input("nav up\n");
+        case KEY_CODE_UP:
+            if (down) send_input("nav up\n");
             break;
         case RC_DOWN:
-            if (value == 1 || value == 2) send_input("nav down\n");
+        case KEY_CODE_DOWN:
+            if (down) send_input("nav down\n");
             break;
         case RC_LEFT:
-            if (value == 1 || value == 2) send_input("nav left\n");
+            if (down) send_input("nav left\n");
             break;
         case RC_RIGHT:
-            if (value == 1 || value == 2) send_input("nav right\n");
+            if (down) send_input("nav right\n");
             break;
-        case KEY_CODE_UP: /* Vol+ on remote */
-            if (value == 1 || value == 2) send_input("nav up\n");
-            break;
-        case KEY_CODE_DOWN: /* Vol- on remote */
-            if (value == 1 || value == 2) send_input("nav down\n");
-            break;
-        case KEY_CODE_MODE: /* OK / Enter / Play / Pause */
+        case KEY_CODE_MODE:
             if (value == 1) {
                 ok_press_at = now;
                 ok_long_fired = 0;
             } else if (value == 0) {
-                if (ok_press_at != 0 && !ok_long_fired) {
-                    send_input("nav ok\n");
-                }
+                if (ok_press_at != 0 && !ok_long_fired) send_input("nav ok\n");
                 ok_press_at = 0;
                 ok_long_fired = 0;
             }
             break;
-        case KEY_CODE_ALT: /* Back / Esc, or 2x tap = Menu */
+        case KEY_CODE_ALT:
             if (value == 1) {
                 if (pending_back_at != 0 && now <= pending_back_at) {
-                    /* Second tap within window -> Menu! */
                     pending_back_at = 0;
                     back_press_at = 0;
                     back_long_fired = 1;
@@ -475,9 +499,7 @@ static void handle_rc_event(uint16_t code, uint16_t value) {
                     back_long_fired = 0;
                 }
             } else if (value == 0) {
-                if (back_press_at != 0 && !back_long_fired) {
-                    pending_back_at = now + 220;
-                }
+                if (back_press_at != 0 && !back_long_fired) pending_back_at = now + DOUBLE_MS;
                 back_press_at = 0;
             }
             break;
@@ -486,65 +508,56 @@ static void handle_rc_event(uint16_t code, uint16_t value) {
     }
 }
 
-static void poll_rc(int rc_fd) {
+/* xreal_rc_glass sends the four button codes twice: written into event0 and as a
+ * UDP copy for kernels that refuse the write under our grab. This one does not,
+ * so with event0 open the copy would be a second press. The D-pad comes by UDP
+ * only. */
+static void poll_rc(int rc_fd, int have_buttons) {
     if (rc_fd < 0) return;
     struct rc_packet pkt;
     while (recv(rc_fd, &pkt, sizeof(pkt), 0) == (ssize_t)sizeof(pkt)) {
         if (ntohl(pkt.magic) != RC_MAGIC) continue;
-        handle_rc_event(ntohs(pkt.code), ntohs(pkt.value));
+        if (keylog_on()) printf("rc: code=0x%x value=%u\n", ntohs(pkt.code), ntohs(pkt.value));
+        uint16_t code = ntohs(pkt.code);
+        if (have_buttons && code < 0xFF00) continue;
+        handle_key(code, ntohs(pkt.value));
     }
 }
 
-/* Physical temple buttons on /dev/input/event0 (fallback when no BT remote is used):
- *   short tap + / -   -> nav up / nav down
- *   hold - >= 550 ms  -> nav ok
- *   hold + >= 550 ms  -> nav back
- * No double-tap keyboard trigger: fast scrolling must never pop up the keyboard.
- */
 static void poll_temple(int fd) {
     if (fd < 0) return;
     struct input_event event;
-    const char *keylog = getenv("XREAL_FB_KEYLOG");
     while (read(fd, &event, sizeof(event)) == (ssize_t)sizeof(event)) {
         if (event.type != EV_KEY) continue;
-        if (keylog && *keylog) {
-            printf("temple: code=%d value=%d\n", event.code, event.value);
-        }
-        if (event.code == KEY_CODE_MODE || event.code == KEY_CODE_ALT) {
-            handle_rc_event(event.code, (uint16_t)event.value);
-            continue;
-        }
-        long now = now_ms();
-        if (event.value == 1) {
-            temple_pressed = event.code;
-            temple_press_at = now;
-        } else if (event.value == 2) {
-            if (event.code == KEY_CODE_UP) send_input("nav up\n");
-            else if (event.code == KEY_CODE_DOWN) send_input("nav down\n");
-        } else if (event.value == 0 && temple_pressed == event.code) {
-            long held = now - temple_press_at;
-            if (held >= 550) {
-                if (event.code == KEY_CODE_DOWN) send_input("nav ok\n");
-                else if (event.code == KEY_CODE_UP) send_input("nav back\n");
+        if (keylog_on()) printf("temple: code=%d value=%d\n", event.code, event.value);
+        if (event.code == KEY_CODE_UP || event.code == KEY_CODE_DOWN) {
+            if (event.value == 1) {
+                temple_held = event.code;
+                temple_next_at = now_ms() + REPEAT_DELAY_MS;
+            } else if (event.value == 0 && temple_held == event.code) {
+                temple_held = 0;
             } else {
-                if (event.code == KEY_CODE_UP) send_input("nav up\n");
-                else if (event.code == KEY_CODE_DOWN) send_input("nav down\n");
+                continue;
             }
-            temple_pressed = 0;
         }
+        handle_key(event.code, (uint16_t)event.value);
     }
 }
 
 static void input_tick(void) {
     long now = now_ms();
-    if (ok_press_at != 0 && !ok_long_fired && now - ok_press_at >= 550) {
+    if (temple_held && now >= temple_next_at) {
+        temple_next_at = now + REPEAT_MS;
+        handle_key((uint16_t)temple_held, 2);
+    }
+    if (ok_press_at != 0 && !ok_long_fired && now - ok_press_at >= OK_HOLD_MS) {
         ok_long_fired = 1;
         send_input("nav ok_long\n");
     }
-    if (back_press_at != 0 && !back_long_fired && now - back_press_at >= 650) {
+    if (back_press_at != 0 && !back_long_fired && now - back_press_at >= BACK_HOLD_MS) {
         back_long_fired = 1;
         pending_back_at = 0;
-        send_input("nav menu\n");
+        send_input("nav next\n");
     }
     if (pending_back_at != 0 && now >= pending_back_at) {
         pending_back_at = 0;
@@ -600,7 +613,7 @@ int main(void) {
 
     struct timespec tick = {.tv_sec = 0, .tv_nsec = 8 * 1000 * 1000};
     while (running) {
-        poll_rc(rc_fd);
+        poll_rc(rc_fd, temple >= 0);
         poll_temple(temple);
         input_tick();
 
@@ -618,10 +631,17 @@ int main(void) {
                         const char *title = line + 8;
                         while (*title == ' ') title++;
                         run_keyboard(&display, &sink, &temple, &rc_fd, title, "");
+                        input_reset();
                     } else if (strncmp(line, "play ", 5) == 0) {
                         const char *media = line + 5;
                         while (*media == ' ') media++;
                         run_player(&display, &sink, &temple, &rc_fd, media);
+                        input_reset();
+                        /* A second press while the player was starting must not
+                         * play the same thing again. */
+                        while (read(ctl, ctl_buf, sizeof(ctl_buf)) > 0) {}
+                        nl[1] = '\0';
+                        ctl_used = (size_t)(nl + 1 - ctl_buf);
                     }
                 }
                 size_t left = (size_t)(ctl_buf + ctl_used - line);
@@ -653,5 +673,9 @@ int main(void) {
     if (sink.map) munmap(sink.map, sink.size);
     if (sink.fd >= 0) close(sink.fd);
     if (ctl >= 0) close(ctl);
-    return 0;
+    /* Not `return`: the vendor display library's exit destructor destroys a
+     * condition variable its own callback thread still waits on, and hangs for
+     * ever - with the launcher waiting for us in front of a dark screen. */
+    fflush(NULL);
+    _exit(0);
 }

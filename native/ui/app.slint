@@ -332,6 +332,9 @@ export global Theme {
     // The pattern is drawn in white; the light look tints it dark blue.
     out property <color> pattern-tint: root.light ? #305070 : transparent;
     out property <length> column: 820px;
+    // XREAL: the glasses' layout (see `device-mode` in AppWindow): posts take
+    // the whole width and a picture always fits the screen.
+    in-out property <bool> device;
 }
 
 // SVG-like icons: a path in a 24×24 box.
@@ -1579,7 +1582,7 @@ component MessageView inherits VerticalLayout {
             property <bool> wide: root.m.wide && !self.bare;
             // Otherwise a bubble with pictures is exactly as wide as the
             // pictures; a narrow window scales them down.
-            property <length> mw: self.wide ? root.max-bubble - 2 * self.mpad : min(root.m.media-w, root.max-bubble - 2 * self.mpad);
+            property <length> mw: self.wide && Theme.device ? min(root.max-bubble - 2 * self.mpad, 310px * root.m.media-w / max(1px, root.m.media-h)) : self.wide ? root.max-bubble - 2 * self.mpad : min(root.m.media-w, root.max-bubble - 2 * self.mpad);
             property <float> k: self.has-media ? self.mw / root.m.media-w : 1;
             property <length> pad-x: self.has-media ? self.mpad + 7px : 11px;
             property <length> mh: root.m.media-h * self.k;
@@ -1587,12 +1590,12 @@ component MessageView inherits VerticalLayout {
             // inside a nested layout got a wrong height and spilled out.
             property <length> media-top: root.m.sender != "" ? 6px + sender.preferred-height + 4px : self.mpad;
             // Room for text inside the widest bubble.
-            property <length> max-text: (self.has-media ? self.mw + 2 * self.mpad : root.max-bubble) - 2 * self.pad-x;
+            property <length> max-text: (self.wide && Theme.device ? root.max-bubble : self.has-media ? self.mw + 2 * self.mpad : root.max-bubble) - 2 * self.pad-x;
             property <length> meta-w: meta-probe.preferred-width + 10px;
             // A short single line keeps the time on the same line, as Telegram does.
             property <bool> inline: !root.m.multiline && root.m.text != "" && measure.preferred-width + self.meta-w <= self.max-text;
             property <length> content: max(self.inline ? measure.preferred-width + self.meta-w : min(measure.preferred-width, self.max-text), meta-probe.preferred-width, sender.preferred-width, kind.preferred-width, react-probe.preferred-width, root.m.track > 0 ? 230px : 0px, root.m.files.length > 0 ? 260px : 0px, root.m.buttons.length > 0 ? 240px : 0px, root.m.reply ? min(260px, max(reply-who-probe.preferred-width, reply-text-probe.preferred-width) + 14px) : 0px);
-            width: self.has-media ? self.mw + 2 * self.mpad : self.wide ? root.max-bubble : min(root.max-bubble, self.content + 2 * self.pad-x + 1px);
+            width: self.wide && Theme.device ? root.max-bubble : self.has-media ? self.mw + 2 * self.mpad : self.wide ? root.max-bubble : min(root.max-bubble, self.content + 2 * self.pad-x + 1px);
             background: self.bare ? transparent : root.m.outgoing ? Theme.bubble-out : Theme.bubble-in;
             border-top-left-radius: 18px;
             border-top-right-radius: 18px;
@@ -1681,7 +1684,7 @@ component MessageView inherits VerticalLayout {
                 overflow: elide;
             }
             if bubble.has-media: MediaBox {
-                x: bubble.mpad;
+                x: bubble.wide && Theme.device ? (bubble.width - self.width) / 2 : bubble.mpad;
                 y: bubble.media-top;
                 m: root.m;
                 k: bubble.k;
@@ -3498,6 +3501,17 @@ export component AppWindow inherits Window {
     in-out property <int> focus-menu-idx: 0;
     in-out property <int> focus-drawer-idx: 0;
     in-out property <string> device-hint;
+    // XREAL: the remote's search query (the field itself never takes focus).
+    in-out property <string> device-filter;
+    // XREAL: where the focused message is, relative to the top of the visible
+    // history. The remote scrolls inside a post taller than the screen before
+    // it moves on to the next one, and needs this to know what is still unseen.
+    out property <int> focus-row-id: -1;
+    out property <length> focus-row-top;
+    out property <length> focus-row-height;
+    out property <length> history-view-height: history.visible-height;
+    // The part of a smooth scroll that is still to come.
+    out property <length> scroll-left: root.wheel-pending;
     in property <string> chat-title;
     in property <string> chat-initial;
     in property <color> chat-color;
@@ -3745,6 +3759,12 @@ export component AppWindow inherits Window {
         root.jump-seen = false;
         root.jump-calm = 0;
         root.jump-frames = 45;
+    }
+    // XREAL: scroll the open chat from the remote; positive goes up.
+    public function scroll-history(dy: length) {
+        root.jump-frames = 0;
+        root.stick-bottom = false;
+        root.smooth-scroll(dy);
     }
     public function focus-composer() {
         composer.focus();
@@ -4158,6 +4178,8 @@ export component AppWindow inherits Window {
 
     HorizontalLayout {
         visible: root.stage == "ready";
+        // Without `y` it would be centred, half of the hint bar too low.
+        y: 0;
         height: root.device-mode ? parent.height - 28px : parent.height;
 
         // ---- Left pane: search and chats
@@ -4260,7 +4282,7 @@ export component AppWindow inherits Window {
                             if search.text == "": Text {
                                 x: 14px;
                                 height: parent.height;
-                                text: root.show-archive ? @tr("Search in archive") : @tr("Search");
+                                text: root.show-archive ? @tr("Search in archive") : root.device-filter != "" ? root.device-filter : @tr("Search");
                                 color: Theme.dim;
                                 vertical-alignment: center;
                             }
@@ -5072,7 +5094,7 @@ export component AppWindow inherits Window {
                         // column in the middle, as in Telegram Desktop.
                         property <length> column-width: min(Theme.column, self.visible-width);
                         // The widest bubble; Rust wraps reaction chips to it.
-                        property <length> bubble-max: min(520px, (self.column-width - 32px) * 0.74);
+                        property <length> bubble-max: Theme.device ? self.column-width - 32px : min(520px, (self.column-width - 32px) * 0.74);
                         init => {
                             root.reaction-width(self.bubble-max);
                         }
@@ -5087,6 +5109,28 @@ export component AppWindow inherits Window {
                             border-width: (root.device-mode && index == root.focus-msg-idx) ? 2px : 0px;
                             border-color: (root.device-mode && index == root.focus-msg-idx) ? Theme.accent : transparent;
                             border-radius: (root.device-mode && index == root.focus-msg-idx) ? 10px : 0px;
+                            property <bool> remote-focus: root.device-mode && index == root.focus-msg-idx;
+                            property <length> remote-top: rowbox.remote-focus ? rowbox.absolute-position.y - history.absolute-position.y : 0px;
+                            property <length> remote-height: rowbox.remote-focus ? rowbox.height : 0px;
+                            function report() {
+                                if (rowbox.remote-focus) {
+                                    root.focus-row-id = m.id;
+                                    root.focus-row-top = rowbox.remote-top;
+                                    root.focus-row-height = rowbox.remote-height;
+                                }
+                            }
+                            init => {
+                                rowbox.report();
+                            }
+                            changed remote-focus => {
+                                rowbox.report();
+                            }
+                            changed remote-top => {
+                                rowbox.report();
+                            }
+                            changed remote-height => {
+                                rowbox.report();
+                            }
                             // The message jumped to: centre it once it exists
                             // (the first aim is only an estimate).
                             Timer {
@@ -5130,7 +5174,7 @@ export component AppWindow inherits Window {
                                 padding-bottom: index == root.messages.length - 1 ? 12px : 0;
                                 MessageView {
                                     m: m;
-                                    max-bubble: min(520px, (history.column-width - 32px) * 0.74);
+                                    max-bubble: history.bubble-max;
                                     context(x, y) => {
                                         root.message-menu(m.id, x, y);
                                     }
@@ -5186,7 +5230,7 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    if !root.stick-bottom || root.detached: Rectangle {
+                    if (!root.stick-bottom || root.detached) && !Theme.device: Rectangle {
                         x: parent.width - 56px;
                         y: parent.height - 52px;
                         width: 40px;
@@ -5235,7 +5279,7 @@ export component AppWindow inherits Window {
                 }
 
                 // A channel the user cannot post in: a mute switch, as in Telegram.
-                if !root.chat-can-post && root.chat-join == "": Rectangle {
+                if !root.device-mode && !root.chat-can-post && root.chat-join == "": Rectangle {
                     height: 48px;
                     background: mute-touch.has-hover ? Theme.hover : Theme.raised;
                     mute-touch := TouchArea {
@@ -6137,9 +6181,8 @@ export component AppWindow inherits Window {
                 }
             }
 
-            DrawerItem {
+            if !root.device-mode: DrawerItem {
                 text: @tr("Contacts");
-                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 1;
                 clicked => {
                     root.drawer-open = false;
                     root.open-contacts();
@@ -6148,7 +6191,7 @@ export component AppWindow inherits Window {
 
             DrawerItem {
                 text: @tr("Archive");
-                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 2;
+                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 1;
                 clicked => {
                     root.drawer-open = false;
                     root.toggle-archive();
@@ -6157,29 +6200,38 @@ export component AppWindow inherits Window {
 
             DrawerItem {
                 text: @tr("Refresh chats");
-                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 3;
+                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 2;
                 clicked => {
                     root.drawer-open = false;
                     root.reload-dialogs();
                 }
             }
 
-            DrawerItem {
+            if !root.device-mode: DrawerItem {
                 text: @tr("Free up memory");
-                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 4;
                 clicked => {
                     root.drawer-open = false;
                     root.open-saver();
                 }
             }
 
-            DrawerItem {
+            if !root.device-mode: DrawerItem {
                 text: @tr("Settings");
-                focused: root.device-mode && root.drawer-open && root.focus-drawer-idx == 5;
                 clicked => {
                     root.drawer-open = false;
                     root.open-settings();
                 }
+            }
+
+            // XREAL: only what the remote can fully operate; the contacts,
+            // memory and settings windows need a pointer.
+            if root.device-mode: DrawerItem {
+                text: @tr("Text size") + ": " + root.text-size-label;
+                focused: root.drawer-open && root.focus-drawer-idx == 3;
+            }
+            if root.device-mode: DrawerItem {
+                text: @tr("Quit");
+                focused: root.drawer-open && root.focus-drawer-idx == 4;
             }
 
             Rectangle {
@@ -7124,7 +7176,7 @@ export component AppWindow inherits Window {
             width: root.viewer-image-width * root.viewer-zoom;
             height: root.viewer-image-height * root.viewer-zoom;
             x: 28px + (parent.width - 56px - self.width) / 2 + root.viewer-pan-x;
-            y: 56px + (parent.height - 140px - self.height) / 2 + root.viewer-pan-y;
+            y: root.device-mode ? (parent.height - 28px - self.height) / 2 : 56px + (parent.height - 140px - self.height) / 2 + root.viewer-pan-y;
             source: root.viewer-image;
             image-fit: contain;
         }
@@ -7198,7 +7250,7 @@ export component AppWindow inherits Window {
                 accept
             }
         }
-        if root.viewer-has-prev: Rectangle {
+        if root.viewer-has-prev && !root.device-mode: Rectangle {
             x: 16px;
             y: (parent.height - self.height) / 2;
             width: 44px;
@@ -7219,7 +7271,7 @@ export component AppWindow inherits Window {
                 commands: "M15 18l-6-6 6-6";
             }
         }
-        if root.viewer-has-next: Rectangle {
+        if root.viewer-has-next && !root.device-mode: Rectangle {
             x: parent.width - 60px;
             y: (parent.height - self.height) / 2;
             width: 44px;
@@ -7352,7 +7404,7 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
             }
         }
-        if root.viewer-save-text != "": Rectangle {
+        if root.viewer-save-text != "" && !root.device-mode: Rectangle {
             x: parent.width - 60px - self.width;
             y: 12px;
             width: save-text.preferred-width + 28px;
@@ -7375,7 +7427,7 @@ export component AppWindow inherits Window {
                 vertical-alignment: center;
             }
         }
-        Rectangle {
+        if !root.device-mode: Rectangle {
             x: parent.width - 52px;
             y: 10px;
             width: 40px;

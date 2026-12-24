@@ -17,8 +17,24 @@ use tokio::net::{TcpListener, TcpStream};
 
 const CACHE_CHUNKS: usize = 16; // 16 * 512 KiB = 8 MiB
 
+/// Chunks requested beyond the one being sent.
+const READ_AHEAD: usize = 2;
+
+/// Requests in flight; dropped with the connection (a seek opens a new one).
+struct Ahead(VecDeque<tokio::task::JoinHandle<Result<Arc<Vec<u8>>, String>>>);
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
 struct ActiveStream {
     token: u64,
+    /// The chat and message it plays.
+    source: (i64, i32),
     media: StreamMedia,
     cache: tokio::sync::Mutex<VecDeque<(i32, Arc<Vec<u8>>)>>,
 }
@@ -186,13 +202,28 @@ async fn serve_conn(mut socket: TcpStream) -> std::io::Result<()> {
     }
 
     let mut pos = start;
+    let last_idx = (end / StreamMedia::CHUNK) as i32;
+    // The next chunks are asked for while this one is being sent: one request
+    // at a time would stall the picture for a round trip every 512 KiB.
+    let mut ahead = Ahead(VecDeque::with_capacity(READ_AHEAD));
     while pos <= end {
         let idx = (pos / StreamMedia::CHUNK) as i32;
         let offset = (pos % StreamMedia::CHUNK) as usize;
-        let chunk = match stream.chunk(idx).await {
-            Ok(c) => c,
+        while ahead.0.len() <= READ_AHEAD && idx + ahead.0.len() as i32 <= last_idx {
+            let stream = stream.clone();
+            let next = idx + ahead.0.len() as i32;
+            ahead.0.push_back(tokio::spawn(async move { stream.chunk(next).await }));
+        }
+        let Some(task) = ahead.0.front_mut() else { break };
+        let chunk = match task.await {
+            Ok(Ok(chunk)) => chunk,
+            Ok(Err(error)) => {
+                eprintln!("xreal: chunk {idx}: {error}");
+                break;
+            }
             Err(_) => break,
         };
+        ahead.0.pop_front();
         if offset >= chunk.len() {
             break;
         }
@@ -238,7 +269,7 @@ fn parse_range(header: &str, total: u64) -> Option<(u64, u64)> {
 /// Starts streaming a Telegram video message directly into `xreal_miniplay`
 /// over loopback HTTP Range without downloading the whole file first.
 pub fn start_video(peer_id: i64, message_id: i32) {
-    crate::menus::toast("Запуск видеопотока…".to_owned());
+    crate::menus::toast("Открываю видео. Выход из плеера — долгий «Назад»".to_owned());
     let tg = crate::tg();
     crate::run(
         async move {
@@ -249,15 +280,21 @@ pub fn start_video(peer_id: i64, message_id: i32) {
             if media.size == 0 {
                 return Err("unknown video size".to_owned());
             }
-            let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
-            let active = Arc::new(ActiveStream {
+            let source = (peer_id, message_id);
+            let mut slot = active_slot().lock().map_err(|e| e.to_string())?;
+            // OK pressed twice: the player already has the first link, and it
+            // must stay good for its next seek.
+            let token = match slot.as_ref() {
+                Some(playing) if playing.source == source => playing.token,
+                _ => NEXT_TOKEN.fetch_add(1, Ordering::Relaxed),
+            };
+            *slot = Some(Arc::new(ActiveStream {
                 token,
+                source,
                 media,
                 cache: tokio::sync::Mutex::new(VecDeque::with_capacity(CACHE_CHUNKS)),
-            });
-            if let Ok(mut guard) = active_slot().lock() {
-                *guard = Some(active);
-            }
+            }));
+            drop(slot);
             Ok::<String, String>(format!("http://127.0.0.1:{port}/video/{token}.mp4"))
         },
         move |result| match result {

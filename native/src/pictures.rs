@@ -137,7 +137,11 @@ pub fn layout(parts: &[&MessageRow], wide: bool) -> Option<Layout> {
                 (w0 * k, h0 * k, true, false)
             }
             "round" => (ROUND_SIDE, ROUND_SIDE, false, true),
+            // XREAL: the whole picture; the layout fits its height to the screen.
+            #[cfg(feature = "device")]
+            _ if wide => (MAX_WIDTH, (MAX_WIDTH * h0 / w0).clamp(MAX_WIDTH * 0.35, MAX_WIDTH * 1.9).round(), false, false),
             // Full width, at most square: a tall picture is cropped.
+            #[cfg(not(feature = "device"))]
             _ if wide => (MAX_WIDTH, (MAX_WIDTH * h0 / w0).min(MAX_WIDTH).round(), false, false),
             _ => {
                 let fitted = w0.min(MAX_HEIGHT * w0 / h0).min(MAX_WIDTH);
@@ -463,7 +467,12 @@ fn request(id: i32) {
         let cell = layout.cells.iter().find(|c| c.id == id)?;
         let mut scale = app.ui.upgrade().map_or(1.0, |ui| ui.window().scale_factor());
         if wide && !layout.sticker && !layout.round {
-            scale *= WIDE_SCALE;
+            // XREAL: the size `mw` in app.slint gives it, so nothing is rescaled.
+            scale *= if cfg!(feature = "device") {
+                (760.0 / layout.w).min(310.0 / layout.h)
+            } else {
+                WIDE_SCALE
+            };
         }
         app.thumbs.loading.insert(id);
         Some(Job {
@@ -673,8 +682,40 @@ fn step_viewer(dir: isize) {
     })
     .flatten();
     if let Some(id) = target {
+        // XREAL: paging past a video shows its preview; OK starts it. Opening
+        // it here would throw the user into the player on every step.
+        #[cfg(feature = "device")]
+        if viewer_kind(id).is_some_and(|kind| kind != "photo") {
+            let peer = with_app(|app| app.chat).flatten();
+            if let Some(peer) = peer {
+                show(id, peer, 0, Shown::Thumbnail);
+                if let Some(ui) = ui() {
+                    ui.set_viewer_status("OK — смотреть видео".into());
+                }
+            }
+            return;
+        }
         open(id);
     }
+}
+
+/// XREAL: what kind of message a viewer item is.
+#[cfg(feature = "device")]
+fn viewer_kind(id: i32) -> Option<String> {
+    with_app(|app| app.messages.iter().find(|m| m.id == id).map(|m| m.kind.clone())).flatten()
+}
+
+/// XREAL: the ID of the video whose preview the viewer shows, if it is one.
+#[cfg(feature = "device")]
+pub fn viewer_video() -> Option<i32> {
+    let id = with_app(|app| app.viewer.as_ref().map(|v| v.id)).flatten()?;
+    viewer_kind(id).filter(|kind| kind != "photo").map(|_| id)
+}
+
+/// XREAL: opens (plays) a message's picture or video.
+#[cfg(feature = "device")]
+pub fn open_item(id: i32) {
+    open(id);
 }
 
 fn show(id: i32, peer: i64, size: i64, shown: Shown) {
@@ -686,7 +727,12 @@ fn show(id: i32, peer: i64, size: i64, shown: Shown) {
     let scale = window.window().scale_factor();
     let (max_w, max_h) = {
         let size = window.window().size();
-        viewer_box((size.width, size.height), scale, shown == Shown::Player)
+        // XREAL: no buttons over the picture, so all but the hint bar is its.
+        if cfg!(feature = "device") {
+            (size.width, size.height.saturating_sub((32.0 * scale) as u32))
+        } else {
+            viewer_box((size.width, size.height), scale, shown == Shown::Player)
+        }
     };
     with_app(|app| {
         app.viewer = Some(Viewer { id, token, file: None, saved: None, player: None });
@@ -784,6 +830,10 @@ fn show(id: i32, peer: i64, size: i64, shown: Shown) {
                     window.set_viewer_image_height(pixels_h as f32 / scale);
                     window.set_viewer_has_image(true);
                     window.set_viewer_status(SharedString::new());
+                    #[cfg(feature = "device")]
+                    if viewer_video().is_some() {
+                        window.set_viewer_status("OK — смотреть видео".into());
+                    }
                     if shown == Shown::Original {
                         window.set_viewer_save_text(tr!("Save").into());
                     }
@@ -1043,7 +1093,11 @@ mod tests {
         let l = layout(&[&tall], false).unwrap();
         // In a channel: full width, cropped to a square.
         let l2 = layout(&[&tall], true).unwrap();
+        #[cfg(not(feature = "device"))]
         assert_eq!((l2.w, l2.h), (420.0, 420.0));
+        // XREAL: whole, but not endlessly long.
+        #[cfg(feature = "device")]
+        assert_eq!((l2.w, l2.h), (420.0, 798.0));
         assert_eq!((l.w, l.h), (210.0, 420.0));
 
         // Very narrow: not thinner than 160, cropped in height.

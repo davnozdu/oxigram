@@ -13,7 +13,7 @@ upstream file, so moving to the next upstream release is a rebase, not a rewrite
 |---|---|
 | `native/src/device/` | the platform: Slint software renderer → RGB565, frame file, input FIFO, layout modes |
 | `helper/` | `xreal-fb`, the C program that owns the vendor display stack and blits frames into the OSD video layer |
-| `device/telegram/` | `app.conf` and `start.sh` for the launcher's menu |
+| `device/telegram/` | the package: `app.conf`, `start.sh`, `play.sh`, `fonts/` |
 | `tools/zig-cc`, `tools/rustlld`, `tools/build-device.sh`, `tools/deploy.sh` | aarch64 cross build and upload |
 | `tools/sync-upstream.sh` | rebase onto a new upstream tag |
 | `.github/workflows/device.yml` | CI build (GitHub, not a laptop) |
@@ -42,7 +42,8 @@ covers:
 | Mode | Logical | Physical | Placement on 1920x1080 |
 |---|---|---|---|
 | `full` | 960x540 | 1920x1080 | whole panel, list + chat |
-| `column` (default) | 720x540 | 1440x1080 | centred, 240 px black margins |
+| `glasses` (set by `start.sh`) | 800x480 | 1600x960 | centred, one pane, hint bar at the bottom |
+| `column` | 720x540 | 1440x1080 | centred, 240 px black margins |
 | `small` | 640x405 | 1280x810 | centred, out of the way |
 
 Text size inside the mode is upstream's own "Размер текста" setting
@@ -80,33 +81,54 @@ origin the header gives — that is the only process that touches
 static binary.
 
 Input comes back the same way: `helper/xreal-fb` writes one command per line into
-`/tmp/xreal-tg.keys` (`key`, `enter`, `scroll dx dy`, `click x y`, …) and
-`device/input.rs` turns those into Slint events. Gestures are not implemented
-yet; the FIFO already speaks in logical coordinates, which is what a swipe will
-need.
+`/tmp/xreal-tg.keys` (`nav up`, `nav ok_long`, `key`, `click x y`, ...);
+`device/input.rs` and `device/nav.rs` act on them.
+
+## Buttons and the remote
+
+| Temples | Remote | Command | Does |
+|---|---|---|---|
+| + / - (hold repeats) | up / down | `up` `down` | list; reads a post by 70 % of a screen, then the next post |
+| | left / right | `left` `right` | side menu / next unread channel; previous / next picture |
+| X | OK | `ok` | open; photo full screen; video to the player |
+| X held 0.55 s | OK held | `ok_long` | menu of the chat or message |
+| ALT | Back | `back` | one level up; twice in the list quits |
+| ALT held 0.65 s | Back held | `next` | next unread channel; in the list, next folder |
+| ALT twice | Menu | `menu` | side menu |
+
+`xreal_rc_glass` sends left/right as they are only while
+`/tmp/xreal_kbd.active` exists, so the helper keeps that file while it has the
+screen. The bridge also sends the four button codes twice (event0 and UDP): the
+helper ignores the UDP copy when it has event0 open.
+
+The hint bar at the bottom always names what the buttons do now
+(`nav::update_hint`).
+
+## Video
+
+A video is not downloaded first: `device/stream.rs` serves it on
+`127.0.0.1` with HTTP Range, and the helper gives up the screen and runs
+`play.sh` -> `xreal_miniplay --hwdecode URL`. The player keeps its own buttons:
+ALT is pause, ALT held leaves it, and the same post is on screen again.
 
 ## The keyboard
 
-There is none on the glasses, but the launcher has one: it draws it with the
-temple buttons and offers it to any process through a file,
+`helper/third_party/xreal-kbd` is compiled into the helper. The client asks for it
+with a `keyboard TITLE` line on `/tmp/xreal-fb.ctl` and reads the answer from
+`/tmp/xreal-tg.kb` (`device/keyboard.rs`); it is typed into the field as key
+events.
 
-```text
-/usrdata/opt/var/kb.req      "TITLE|initial|/usrdata/.../answer"
-```
+## start.sh
 
-Two things had to be arranged for the client to use it:
+It must **not** detach: the launcher gives up the display only while it waits for
+the program it started. It stops both processes when either ends. The helper
+leaves with `_exit`: the vendor display library hangs in its exit destructor.
 
-* the launcher only serves that file from its own event loop, and it blocks in
-  `launch_app` waiting for the process it started — so `start.sh` detaches and
-  exits at once, and the two processes keep running behind it;
-* the keyboard is drawn on the same OSD layers the helper owns, so the helper
-  accepts `pause`/`resume`/`quit` on `/tmp/xreal-fb.ctl` and the client pauses it
-  while the keyboard is up (`device/keyboard.rs`).
-
-Every field that takes focus calls `DeviceKeyboard.want()` (a global in
-`app.slint`); the answer is typed back into that field as key events, which is
-exactly what a physical keyboard would produce. The launcher caps the answer at
-95 characters (`out[96]` in `main.c`), so long messages need more than one go.
+* Language: `XREAL_TG_LANG` (default `ru_RU.UTF-8`).
+* Time zone: a POSIX rule in `/usrdata/opt/var/timezone`, default Central Europe
+  (there is no zoneinfo on the glasses).
+* `XREAL_FB_KEYLOG=1` logs the buttons to `/tmp/xreal-fb.log`;
+  `XREAL_TG_NOREAD=1` never marks anything read (tests).
 
 ## Updating to a new upstream release
 
@@ -126,8 +148,10 @@ elsewhere.
 /usrdata/opt/packages/telegram/
 ├── oxigram-native     # this build
 ├── xreal-fb           # helper
-├── app.conf           # name=Telegram, args=..., for the launcher's scan_apps.sh
-└── fonts/             # nothing: the fonts are inside the binary
+├── start.sh, play.sh  # what the menu runs; the player with its libraries
+├── app.conf           # for the launcher's scan_apps.sh
+├── fonts/             # DejaVu Sans (symbols), Twemoji (emoji); licences inside
+└── home/              # the account: session and cache, never overwrite
 ```
 
 `OXIGRAM_HOME=/usrdata/opt/packages/telegram/home` keeps the session and SQLite

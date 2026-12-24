@@ -330,6 +330,26 @@ pub fn load_unread_window(peer: i64, read_inbox: i32, generation: u64) {
     load_window_with(peer, read_inbox.saturating_add(1), generation, move |m| m.id > read_inbox);
 }
 
+/// XREAL: the remote read to the end of a window that is not the end of the
+/// chat: brings the page after `last` and goes on with the message after it.
+#[cfg(feature = "device")]
+pub fn load_newer(last: i32) {
+    let Some((peer, generation)) = with_app(|app| {
+        if app.history_loading || !app.search.detached {
+            return None;
+        }
+        app.history_loading = true;
+        if let Some(ui) = app.ui.upgrade() {
+            ui.set_history_loading(true);
+        }
+        Some((app.chat?, app.generation))
+    })
+    .flatten() else {
+        return;
+    };
+    load_window_with(peer, last.saturating_add(1), generation, move |m| m.id > last);
+}
+
 fn load_window_with<F>(peer: i64, anchor: i32, generation: u64, pred: F)
 where
     F: Fn(&MessageRow) -> bool + Send + 'static,
@@ -362,6 +382,8 @@ where
                         if let Some(index) = app.messages.iter().position(pred) {
                             let head = app.album(index).start;
                             if let Some(ui) = app.ui.upgrade() {
+                                #[cfg(feature = "device")]
+                                crate::device::nav::focus_at(&ui, head as i32, app.messages[head].id);
                                 ui.invoke_jump_to(head as i32, app.messages[head].id);
                             }
                         } else if let Some(ui) = app.ui.upgrade() {

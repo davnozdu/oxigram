@@ -18,6 +18,7 @@ rustc invokes this wrapper with driver-style arguments (`-Wl,-z,relro`,
 The shim directory exists for `-ldl`: musl has no libdl (dlopen is in libc) but a
 crate asks for it, and an empty archive satisfies the linker.
 """
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -65,7 +66,12 @@ def main() -> int:
     head = ["-flavor", "gnu"]
     if any(a in ("-flavor", "--flavor") for a in args):
         head = []
-    return subprocess.call([lld, *head, "-L", str(SHIM), *args])
+    # rust-lld looks for libLLVM next to its own directory, where rustup does not
+    # put it on macOS; it is in the toolchain's lib.
+    env = dict(os.environ)
+    if sys.platform == "darwin":
+        env["DYLD_FALLBACK_LIBRARY_PATH"] = str(Path(lld).parents[3])
+    return subprocess.call([lld, *head, "-L", str(SHIM), *args], env=env)
 
 
 if __name__ == "__main__":
