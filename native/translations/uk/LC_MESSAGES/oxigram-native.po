@@ -2196,3 +2196,48 @@ msgstr "Посилання"
 
 msgid "Voice"
 msgstr "Голосові"
+
+msgid "Export chat"
+msgstr "Експортувати чат"
+
+msgid "Choose a folder…"
+msgstr "Виберіть теку…"
+
+msgid "Fetching messages… ({})"
+msgstr "Завантаження повідомлень… ({})"
+
+msgid "Downloading media {} / {}…"
+msgstr "Завантаження медіа {} / {}…"
+
+msgid "Export cancelled"
+msgstr "Експорт скасовано"
+
+msgid "Exported to {}"
+msgstr "Експортовано в {}"
+
+msgid "Choose an export format:"
+msgstr "Виберіть формат експорту:"
+
+msgid "Text only (chat.txt)"
+msgstr "Тільки текст (chat.txt)"
+
+msgid "Full (text + media folder)"
+msgstr "Повний (текст + тека media)"
+
+msgid "HTML viewer (index.html + media)"
+msgstr "HTML-перегляд (index.html + media)"
+
+msgid "Fetching new messages…"
+msgstr "Перевірка нових повідомлень…"
+
+msgid "No new messages to export"
+msgstr "Нових повідомлень для експорту немає"
+
+msgid "Added {} new messages to {}"
+msgstr "Додано {} нових повідомлень до {}"
+
+msgid "Continue from last export (only new messages)"
+msgstr "Продовжити з минулого експорту (лише нові)"
+
+msgid "Menu"
+msgstr "Меню"

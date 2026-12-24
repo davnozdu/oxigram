@@ -91,6 +91,7 @@ pub fn wire(ui: &AppWindow) {
                 entry("mute", &tr!("Mute"), MUTE)
             });
         }
+        items.push(entry("export", &tr!("Export chat"), SAVE));
         items.push(separator());
         if d.kind != "channel" {
             items.push(danger("clear", &tr!("Clear History"), CLEAR));

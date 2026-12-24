@@ -226,6 +226,7 @@ pub(crate) fn dialog_action(peer: i64, name: &str) {
             async move { chats::set_muted(tg(), peer, !muted).await },
             move || update(peer, |d| d.muted = !muted),
         ),
+        "export" => crate::export::open(peer, &title),
         "clear" => confirm(
             &tr!("Clear history?"),
             &tr!("Messages in the chat «{}» will be deleted for you. This cannot be undone.", title),

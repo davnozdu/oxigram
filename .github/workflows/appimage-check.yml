@@ -65,7 +65,7 @@ jobs:
       - name: Download
         shell: sh
         run: |
-          wget -q "https://github.com/Timon2306/oxigram/releases/download/${{ inputs.tag }}/$(wget -qO- https://api.github.com/repos/Timon2306/oxigram/releases/tags/${{ inputs.tag }} | grep -o '"name": *"[^"]*AppImage"' | cut -d'"' -f4)" -O oxigram.AppImage
+          wget -q "https://github.com/Timon2306/oxigram/releases/download/${{ inputs.tag }}/$(wget -qO- https://api.github.com/repos/Timon2306/oxigram/releases/tags/${{ inputs.tag }} | grep -o '"name": *"oxigram-linux-x64-[^"]*AppImage"' | head -1 | cut -d'"' -f4)" -O oxigram.AppImage
           chmod +x oxigram.AppImage
           ls -l oxigram.AppImage
 
@@ -85,9 +85,12 @@ jobs:
         shell: sh
         run: |
           export APPIMAGE_EXTRACT_AND_RUN=1 RUST_BACKTRACE=1
+          set +e
           if command -v xvfb-run >/dev/null; then
             timeout 20 xvfb-run -a ./oxigram.AppImage; code=$?
           else
             Xvfb :99 & sleep 2; DISPLAY=:99 timeout 20 ./oxigram.AppImage; code=$?
           fi
+          set -e
           echo "exit code: $code (124 = still running after 20 s, i.e. it started)"
+          [ "$code" -eq 124 ]

@@ -247,7 +247,7 @@ fn forward_pick(index: i32) {
     );
 }
 
-fn send_text(text: SharedString) {
+pub(crate) fn send_text(text: SharedString) {
     let text = text.to_string();
     if text.trim().is_empty() {
         return;

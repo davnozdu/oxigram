@@ -42,24 +42,6 @@ jobs:
             features: ""
             formats: nsis
             glob: "*.exe"
-          - os: macos-latest
-            name: macos-apple-silicon
-            target: aarch64-apple-darwin
-            # Apple Silicon Macs start at macOS 11.
-            macos-min: "11.0"
-            features: ""
-            formats: dmg
-            glob: "*.dmg"
-          - os: macos-latest
-            name: macos-intel
-            target: x86_64-apple-darwin
-            # Intel Macs from High Sierra on: AVFoundation's player and video
-            # output (10.8), NSUserNotification (10.8), winit and Rust's std
-            # (10.12) all exist there.
-            macos-min: "10.13"
-            features: ""
-            formats: dmg
-            glob: "*.dmg"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -121,6 +103,62 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: oxigram-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+
+  # Build both macOS architectures on a single runner so they don't compete for
+  # two macos-latest slots and hit GitHub's runner queue timeout.
+  build-macos:
+    permissions:
+      contents: read
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          key: macos-both
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+
+      - name: Build & package Apple Silicon
+        shell: bash
+        env:
+          # Apple Silicon Macs start at macOS 11.
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          cargo build --release --locked -p oxigram-native --target aarch64-apple-darwin
+          sed -i '' 's/^minimum-system-version = .*/minimum-system-version = "11.0"/' native/Cargo.toml
+          (cd native && cargo packager --release --target aarch64-apple-darwin --formats dmg)
+          mkdir -p out
+          shopt -s nullglob
+          for f in target/packager/*.dmg; do cp "$f" "out/oxigram-macos-apple-silicon-$(basename "$f")"; done
+          rm -f target/packager/*.dmg
+          ls -l out
+
+      - name: Build & package Intel
+        shell: bash
+        env:
+          # Intel Macs from High Sierra on.
+          MACOSX_DEPLOYMENT_TARGET: "10.13"
+        run: |
+          cargo build --release --locked -p oxigram-native --target x86_64-apple-darwin
+          sed -i '' 's/^minimum-system-version = .*/minimum-system-version = "10.13"/' native/Cargo.toml
+          (cd native && cargo packager --release --target x86_64-apple-darwin --formats dmg)
+          shopt -s nullglob
+          for f in target/packager/*.dmg; do cp "$f" "out/oxigram-macos-intel-$(basename "$f")"; done
+          ls -l out
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: oxigram-macos
           path: out/*
           if-no-files-found: error
 
@@ -230,7 +268,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [build, build-linux]
+    needs: [build, build-macos, build-linux]
     runs-on: ubuntu-22.04
     permissions:
       contents: write

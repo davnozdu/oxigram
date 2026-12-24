@@ -103,6 +103,8 @@ fn present(title: &str, body: &str, avatar: Option<&std::path::Path>) {
 pub fn install(ui: &oxigram_core::updates::UiSink, mute_all: bool) {
     #[cfg(windows)]
     win_identity::register();
+    #[cfg(target_os = "macos")]
+    let _ = notify_rust::set_application(crate::APP_ID);
     MUTE_ALL.store(mute_all, Ordering::Relaxed);
     ui.set_notifier(Box::new(SystemNotifier));
 }
