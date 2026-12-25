@@ -5,7 +5,8 @@ name: device
 # cold, and CI keeps the artifact reproducible.
 on:
   push:
-    branches: [device]
+    branches: [device, 'release/**']
+    tags: ['device-v*']
     paths-ignore: ['**.md']
   pull_request:
     paths-ignore: ['**.md']
@@ -105,3 +106,40 @@ jobs:
           name: xreal-fb-aarch64
           path: dist/xreal-fb
           if-no-files-found: error
+
+  package:
+    name: xreal-telegram.tar.gz
+    needs: [client, helper]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: bin
+          merge-multiple: true
+      - name: package
+        run: |
+          case "$GITHUB_REF" in refs/tags/*) v=$GITHUB_REF_NAME ;; *) v=dev-$(git rev-parse --short HEAD) ;; esac
+          mkdir -p dist
+          sh xpkg/make.sh "$v" "$PWD/bin" "$PWD/dist/xreal-telegram.tar.gz"
+          tar tzvf dist/xreal-telegram.tar.gz
+          cd dist && sha256sum xreal-telegram.tar.gz > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xreal-telegram
+          path: dist/
+      # For github.com/davnozdu/xreal-installer, which reads the latest release of this fork.
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/device-v')
+        with:
+          name: Telegram для XREAL One Pro ${{ github.ref_name }} (beta)
+          fail_on_unmatched_files: true
+          body: |
+            **Beta.** Клиент Telegram для очков XREAL One Pro: чтение, фото, видео в плеере очков, экранная клавиатура.
+            Ставится установщиком [xreal-installer](https://github.com/davnozdu/xreal-installer): `--with telegram`.
+            Кнопки и устройство: [DEVICE.md](https://github.com/davnozdu/oxigram/blob/device/DEVICE.md).
+          files: |
+            dist/xreal-telegram.tar.gz
+            dist/SHA256SUMS.txt
